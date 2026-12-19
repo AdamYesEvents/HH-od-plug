@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.0.0
+ * Version: 1.1.0
  */
 (function () {
   "use strict";
@@ -33,7 +33,7 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.0.0 loaded");
+  console.log("[HH-OD] files tool v1.1.0 loaded");
 
   // ---- Auth bridge ---------------------------------------------------------
 
@@ -152,11 +152,8 @@
       if (it.folder) {
         li.addEventListener("click", function () { navigate(basePath + "/" + it.name); });
       } else {
-        var dl = it["@microsoft.graph.downloadUrl"];
-        if (dl) {
-          li.style.cursor = "pointer";
-          li.addEventListener("click", function () { window.open(dl, "_blank"); });
-        }
+        li.style.cursor = "pointer";
+        li.addEventListener("click", function () { openFile(it); });
       }
       ul.appendChild(li);
     });
@@ -388,9 +385,15 @@
     errors.forEach(function (x) { failProgress(addProgressRow(x.name), x.err); });
   }
 
+  // Split by the LAST dot (Explorer/Finder behaviour) — `backup.tar.gz` → stem
+  // `backup.tar`, ext `.gz`. Folders have no ext.
   function nameExtension(name) {
     var dot = name.lastIndexOf(".");
     return dot > 0 ? name.slice(dot) : "";
+  }
+  function nameStem(name) {
+    var dot = name.lastIndexOf(".");
+    return dot > 0 ? name.slice(0, dot) : name;
   }
   function validateName(name) {
     if (!name || !name.trim()) return "Name can't be empty.";
@@ -403,20 +406,19 @@
     if (items.length !== 1) return;
     var item = items[0];
     var oldName = item.name;
-    var raw = prompt("Rename to:", oldName);
+    var isFolder = !!item.folder;
+    // Lock extension: prompt the stem only, re-append on the way out. User can't
+    // break the file type.
+    var ext = isFolder ? "" : nameExtension(oldName);
+    var stem = isFolder ? oldName : nameStem(oldName);
+    var raw = prompt("Rename to:" + (ext ? "  (keeping " + ext + ")" : ""), stem);
     if (raw === null) return;
-    var newName = raw.trim();
+    var newStem = raw.trim();
+    if (!newStem) { alert("Name can't be empty."); return; }
+    var newName = newStem + ext;
     if (newName === oldName) return;
     var err = validateName(newName);
     if (err) { alert(err); return; }
-    var oldExt = nameExtension(oldName);
-    var newExt = nameExtension(newName);
-    if (oldExt !== newExt) {
-      var warn = newExt
-        ? "Changing the extension from '" + oldExt + "' to '" + newExt + "' may make the file unreadable. Continue?"
-        : "Removing the extension '" + oldExt + "' may make the file unreadable. Continue?";
-      if (!confirm(warn)) return;
-    }
     if (!siteId) {
       try { siteId = (await graphGet(SITE_PATH)).id; }
       catch (e) { alert("Sign-in / site-resolve failed: " + e.message); return; }
@@ -430,6 +432,77 @@
       alert("Rename failed: " + (e.message || String(e)));
     }
   }
+
+  // ---- File preview modal -------------------------------------------------
+  // Images open in-page as <img>; PDFs as <iframe>; Office files bounce to
+  // SharePoint's own Office-for-the-web viewer (user's existing SP session
+  // cookies handle auth — no extra Graph scope). Everything else falls back
+  // to the pre-signed downloadUrl, which browsers either preview or download.
+
+  var IMAGE_EXTS = { ".jpg":1, ".jpeg":1, ".png":1, ".gif":1, ".webp":1, ".svg":1, ".bmp":1, ".heic":1 };
+  var OFFICE_EXTS = { ".docx":1, ".xlsx":1, ".pptx":1, ".doc":1, ".xls":1, ".ppt":1, ".one":1 };
+
+  function openFile(item) {
+    var ext = nameExtension(item.name).toLowerCase();
+    var dl = item["@microsoft.graph.downloadUrl"];
+    if (IMAGE_EXTS[ext] && dl) {
+      var img = document.createElement("img");
+      img.className = "hh-od-modal-img"; img.src = dl; img.alt = item.name;
+      openModal(img, item.name, dl);
+      return;
+    }
+    if (ext === ".pdf" && dl) {
+      var ifr = document.createElement("iframe");
+      ifr.className = "hh-od-modal-iframe"; ifr.src = dl;
+      openModal(ifr, item.name, dl);
+      return;
+    }
+    if (OFFICE_EXTS[ext] && item.webUrl) {
+      window.open(item.webUrl, "_blank", "noopener");
+      return;
+    }
+    if (dl) window.open(dl, "_blank", "noopener");
+  }
+
+  function openModal(contentEl, title, downloadUrl) {
+    closeModal();
+    var modal = document.createElement("div");
+    modal.id = "hh-od-modal"; modal.className = "hh-od-modal";
+    modal.addEventListener("click", function (e) { if (e.target === modal) closeModal(); });
+
+    var panel = document.createElement("div"); panel.className = "hh-od-modal-panel";
+
+    var hdr = document.createElement("div"); hdr.className = "hh-od-modal-header";
+    var tt = document.createElement("span"); tt.className = "hh-od-modal-title"; tt.textContent = title;
+    var actions = document.createElement("span"); actions.className = "hh-od-modal-actions";
+    if (downloadUrl) {
+      var dl = document.createElement("a");
+      dl.className = "hh-od-btn"; dl.href = downloadUrl; dl.textContent = "Download";
+      dl.setAttribute("download", title); dl.target = "_blank"; dl.rel = "noopener";
+      actions.appendChild(dl);
+    }
+    var cls = document.createElement("button");
+    cls.type = "button"; cls.className = "hh-od-btn"; cls.textContent = "Close";
+    cls.addEventListener("click", closeModal);
+    actions.appendChild(cls);
+    hdr.appendChild(tt); hdr.appendChild(actions);
+
+    var body = document.createElement("div"); body.className = "hh-od-modal-body";
+    body.appendChild(contentEl);
+
+    panel.appendChild(hdr); panel.appendChild(body);
+    modal.appendChild(panel);
+    document.body.appendChild(modal);
+    document.addEventListener("keydown", modalKeyHandler);
+  }
+
+  function closeModal() {
+    var m = document.getElementById("hh-od-modal");
+    if (m && m.parentNode) m.parentNode.removeChild(m);
+    document.removeEventListener("keydown", modalKeyHandler);
+  }
+
+  function modalKeyHandler(e) { if (e.key === "Escape") closeModal(); }
 
   function openPicker() {
     console.log("[HH-OD] upload button clicked");
@@ -532,7 +605,15 @@
       ".hh-od-tray-fill{display:block;height:100%;background:#0a7;width:0;transition:width .2s}" +
       ".hh-od-tray-pct{flex:0 0 40px;text-align:right;color:#aaa;font-variant-numeric:tabular-nums}" +
       ".hh-od-tray-err{background:#5a1b1b}" +
-      ".hh-od-tray-err .hh-od-tray-name{color:#ffb}";
+      ".hh-od-tray-err .hh-od-tray-name{color:#ffb}" +
+      ".hh-od-modal{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.75);z-index:100001;display:flex;align-items:center;justify-content:center;padding:4vh 4vw}" +
+      ".hh-od-modal-panel{background:#fff;border-radius:6px;box-shadow:0 10px 40px rgba(0,0,0,.4);max-width:100%;max-height:100%;width:1000px;display:flex;flex-direction:column;overflow:hidden}" +
+      ".hh-od-modal-header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid #eee;background:#fafafa}" +
+      ".hh-od-modal-title{font:600 14px/1.2 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#222;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".hh-od-modal-actions{display:flex;gap:6px;flex-shrink:0}" +
+      ".hh-od-modal-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#222;overflow:auto}" +
+      ".hh-od-modal-img{max-width:100%;max-height:100%;display:block;object-fit:contain}" +
+      ".hh-od-modal-iframe{width:100%;height:100%;min-height:70vh;border:0;background:#fff}";
     document.head.appendChild(st);
   }
 
