@@ -3,15 +3,57 @@ let account = null;
 let siteId = null;
 let currentPath = '/Jobs';
 
+// Origins allowed to open this page as an auth bridge and receive the
+// resulting access token via postMessage. Extend as other HireHop surfaces
+// ship (e.g. project pages on another host).
+const OPENER_ORIGIN_ALLOWLIST = [
+  'https://myhirehop.com',
+];
+const OPENER_ORIGIN_KEY = 'hh-od-opener-origin';
+
+function validatedOpenerOrigin(raw) {
+  return OPENER_ORIGIN_ALLOWLIST.indexOf(raw) === -1 ? null : raw;
+}
+
 async function init() {
   await msalInstance.initialize();
-  await msalInstance.handleRedirectPromise();
+  const redirectResponse = await msalInstance.handleRedirectPromise();
+  const inPopup = !!(window.opener && window.opener !== window);
 
-  // When this page is loaded as the MSAL popup's redirect target, MSAL has
-  // posted tokens to the opener window. Stop — our own loginPopup below would
-  // nest a popup inside a popup (block_nested_popups).
-  if (window.opener && window.opener !== window) return;
+  // Popup = auth bridge for the HireHop plugin. Two states:
+  //   (a) just redirected back from Microsoft -> relay to opener, close.
+  //   (b) just opened with ?auth=1 -> kick off same-origin loginRedirect.
+  if (inPopup) {
+    if (redirectResponse) {
+      const target = validatedOpenerOrigin(sessionStorage.getItem(OPENER_ORIGIN_KEY));
+      sessionStorage.removeItem(OPENER_ORIGIN_KEY);
+      if (target) {
+        window.opener.postMessage({
+          type: 'hh-od-auth',
+          accessToken: redirectResponse.accessToken,
+          account: redirectResponse.account,
+          expiresOn: redirectResponse.expiresOn,
+          scopes: redirectResponse.scopes,
+        }, target);
+      }
+      window.close();
+      return;
+    }
+    const params = new URLSearchParams(location.search);
+    if (params.get('auth') === '1') {
+      const target = validatedOpenerOrigin(params.get('origin'));
+      if (!target) {
+        document.body.textContent = 'Refused: opener origin not allowed.';
+        return;
+      }
+      sessionStorage.setItem(OPENER_ORIGIN_KEY, target);
+      await msalInstance.loginRedirect(loginRequest);
+      return;
+    }
+    return;
+  }
 
+  // Direct visit — dev-harness flow.
   try {
     const res = await msalInstance.ssoSilent(loginRequest);
     account = res.account;

@@ -4,76 +4,77 @@
  * OneDrive/SharePoint folder rooted at /Jobs/{year}/{job_data.ID}. Lazy: nothing
  * happens until the user activates the Files tab.
  *
- * Auth: MSAL popup, token cached in sessionStorage on myhirehop.com. The popup's
- * redirect target is our GitHub Pages dev-harness page, registered in Entra.
+ * Auth: a popup to the dev-harness page (postMessage bridge). MSAL lives entirely
+ * on the harness's origin where PKCE/state/nonce all work; here we just hold the
+ * returned access token in memory until it expires, then re-popup.
  *
- * Version: 0.2.0
+ * Version: 0.4.0
  */
 (function () {
   "use strict";
 
-  var MSAL_CDN = "https://cdn.jsdelivr.net/npm/@azure/msal-browser@3/lib/msal-browser.min.js";
-  var MSAL_CFG = {
-    auth: {
-      clientId: "af3baaa3-8a90-41b5-9628-d35686f79ed6",
-      authority: "https://login.microsoftonline.com/3f003cd9-904a-4304-b0c1-60f4552277e3",
-      redirectUri: "https://adamyesevents.github.io/HH-od-plug/"
-    },
-    cache: { cacheLocation: "sessionStorage", storeAuthStateInCookie: false }
-  };
-  var SCOPES = ["Files.ReadWrite.All", "Sites.ReadWrite.All", "User.Read"];
+  var HARNESS_URL = "https://adamyesevents.github.io/HH-od-plug/";
+  var HARNESS_ORIGIN = "https://adamyesevents.github.io";
   var SITE_PATH = "/sites/yeseventsltd.sharepoint.com:/sites/YesEventsLtd";
   var GRAPH = "https://graph.microsoft.com/v1.0";
 
-  var msalLoading = null, msalInstance = null, account = null, siteId = null;
-  var jobRootPath = null;    // e.g. "/Jobs/2026/9088"
-  var mountedFor = null;     // job id we last mounted for
+  var accessToken = null;
+  var tokenExpiresMs = 0;
+  var account = null;
+  var siteId = null;
+  var jobRootPath = null;
+  var mountedFor = null;
 
-  console.log("[HH-OD] files tool v0.2.0 loaded");
+  console.log("[HH-OD] files tool v0.4.0 loaded");
 
-  function loadMsal() {
-    if (window.msal) return Promise.resolve();
-    if (msalLoading) return msalLoading;
-    msalLoading = new Promise(function (res, rej) {
-      var s = document.createElement("script");
-      s.src = MSAL_CDN; s.async = true;
-      s.onload = function () { res(); };
-      s.onerror = function () { rej(new Error("Could not load MSAL from " + MSAL_CDN)); };
-      document.head.appendChild(s);
+  function ensureAuth() {
+    if (accessToken && Date.now() < tokenExpiresMs - 60000) return Promise.resolve();
+    return new Promise(function (resolve, reject) {
+      var url = HARNESS_URL + "?auth=1&origin=" + encodeURIComponent(location.origin);
+      var popup = window.open(url, "hhOdAuth", "width=520,height=640");
+      if (!popup) { reject(new Error("Popup blocked by browser")); return; }
+
+      var done = false;
+      function cleanup() {
+        done = true;
+        window.removeEventListener("message", onMsg);
+        clearInterval(closedCheck);
+        clearTimeout(timeout);
+      }
+      function onMsg(ev) {
+        if (ev.origin !== HARNESS_ORIGIN) return;
+        if (!ev.data || ev.data.type !== "hh-od-auth") return;
+        accessToken = ev.data.accessToken;
+        tokenExpiresMs = new Date(ev.data.expiresOn).getTime();
+        account = ev.data.account;
+        cleanup();
+        resolve();
+      }
+      var closedCheck = setInterval(function () {
+        if (popup.closed && !done) { cleanup(); reject(new Error("Sign-in cancelled")); }
+      }, 500);
+      var timeout = setTimeout(function () {
+        if (done) return;
+        try { popup.close(); } catch (e) {}
+        cleanup(); reject(new Error("Sign-in timed out"));
+      }, 180000);
+      window.addEventListener("message", onMsg);
     });
-    return msalLoading;
-  }
-
-  async function ensureAuth() {
-    if (!msalInstance) {
-      msalInstance = new window.msal.PublicClientApplication(MSAL_CFG);
-      await msalInstance.initialize();
-      await msalInstance.handleRedirectPromise();
-    }
-    if (account) return;
-    try {
-      var r = await msalInstance.ssoSilent({ scopes: SCOPES });
-      account = r.account;
-    } catch (e) {
-      var r2 = await msalInstance.loginPopup({ scopes: SCOPES });
-      account = r2.account;
-    }
-    msalInstance.setActiveAccount(account);
   }
 
   async function getToken() {
-    try {
-      var r = await msalInstance.acquireTokenSilent({ scopes: SCOPES, account: account });
-      return r.accessToken;
-    } catch (e) {
-      var r2 = await msalInstance.acquireTokenPopup({ scopes: SCOPES });
-      return r2.accessToken;
-    }
+    await ensureAuth();
+    return accessToken;
   }
 
   async function graphGet(path) {
     var token = await getToken();
     var r = await fetch(GRAPH + path, { headers: { Authorization: "Bearer " + token } });
+    if (r.status === 401) {    // token expired mid-flight
+      accessToken = null; tokenExpiresMs = 0;
+      token = await getToken();
+      r = await fetch(GRAPH + path, { headers: { Authorization: "Bearer " + token } });
+    }
     if (!r.ok) throw new Error("Graph " + r.status + ": " + (await r.text()));
     return r.json();
   }
@@ -128,7 +129,7 @@
     if (!crumb) return;
     crumb.innerHTML = "";
     var rel = path.indexOf(jobRootPath) === 0 ? path.slice(jobRootPath.length) : "";
-    var parts = rel.split("/").filter(Boolean);           // extra segments below the job root
+    var parts = rel.split("/").filter(Boolean);
     var labels = ["Job files"].concat(parts);
     var paths = [jobRootPath];
     parts.forEach(function (p) { paths.push(paths[paths.length - 1] + "/" + p); });
@@ -201,8 +202,6 @@
     if (!jobRootPath) return;
     mount();
     try {
-      await loadMsal();
-      await ensureAuth();
       await navigate(jobRootPath);
     } catch (e) {
       showErr(e.message || String(e));
@@ -224,7 +223,6 @@
           mountedFor = key; jobRootPath = null;
           activate();
         } else if (panel && !panel.querySelector(".hh-od-view")) {
-          // HireHop rebuilt the panel after a tab switch — re-mount next tick
           mountedFor = null;
         }
       }
