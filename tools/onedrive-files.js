@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.1.0
+ * Version: 1.2.0
  */
 (function () {
   "use strict";
@@ -33,7 +33,7 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.1.0 loaded");
+  console.log("[HH-OD] files tool v1.2.0 loaded");
 
   // ---- Auth bridge ---------------------------------------------------------
 
@@ -434,37 +434,82 @@
   }
 
   // ---- File preview modal -------------------------------------------------
-  // Images open in-page as <img>; PDFs as <iframe>; Office files bounce to
-  // SharePoint's own Office-for-the-web viewer (user's existing SP session
-  // cookies handle auth — no extra Graph scope). Everything else falls back
-  // to the pre-signed downloadUrl, which browsers either preview or download.
+  // PDFs and Office docs go through Graph's /preview endpoint — a direct-URL
+  // iframe of the pre-signed downloadUrl is blocked by X-Frame-Options and/or
+  // Content-Disposition: attachment, so we ask Graph for its own viewer URL.
+  // HEIC can't render natively in browsers, so we pull a server-rendered JPG
+  // thumbnail. The rest of the images use their downloadUrl directly.
+  // Office files additionally get an "Open in Office" header button that
+  // bounces to item.webUrl for full editing.
 
-  var IMAGE_EXTS = { ".jpg":1, ".jpeg":1, ".png":1, ".gif":1, ".webp":1, ".svg":1, ".bmp":1, ".heic":1 };
-  var OFFICE_EXTS = { ".docx":1, ".xlsx":1, ".pptx":1, ".doc":1, ".xls":1, ".ppt":1, ".one":1 };
+  var IMAGE_EXTS   = { ".jpg":1, ".jpeg":1, ".png":1, ".gif":1, ".webp":1, ".svg":1, ".bmp":1 };
+  var OFFICE_EXTS  = { ".docx":1, ".xlsx":1, ".pptx":1, ".doc":1, ".xls":1, ".ppt":1, ".one":1 };
 
-  function openFile(item) {
+  async function ensureSiteId() {
+    if (siteId) return siteId;
+    siteId = (await graphGet(SITE_PATH)).id;
+    return siteId;
+  }
+  async function getPreviewUrl(item) {
+    await ensureSiteId();
+    var res = await graphFetch("POST", "/sites/" + siteId + "/drive/items/" + item.id + "/preview",
+      "{}", "application/json");
+    if (!res || !res.getUrl) throw new Error("No preview URL returned");
+    return res.getUrl;
+  }
+  async function getThumbnailUrl(item) {
+    await ensureSiteId();
+    var res = await graphGet("/sites/" + siteId + "/drive/items/" + item.id + "/thumbnails/0/large");
+    if (!res || !res.url) throw new Error("No thumbnail URL returned");
+    return res.url;
+  }
+
+  async function openFile(item) {
     var ext = nameExtension(item.name).toLowerCase();
     var dl = item["@microsoft.graph.downloadUrl"];
+    var isOffice = !!OFFICE_EXTS[ext];
+
+    // Direct-image fast path — no round-trip, no spinner.
     if (IMAGE_EXTS[ext] && dl) {
       var img = document.createElement("img");
       img.className = "hh-od-modal-img"; img.src = dl; img.alt = item.name;
-      openModal(img, item.name, dl);
+      openModal({ title: item.name, body: img, downloadUrl: dl });
       return;
     }
-    if (ext === ".pdf" && dl) {
-      var ifr = document.createElement("iframe");
-      ifr.className = "hh-od-modal-iframe"; ifr.src = dl;
-      openModal(ifr, item.name, dl);
+
+    // Everything that needs a Graph call gets a modal with a loading state so
+    // the click feels instant.
+    if (ext === ".heic") {
+      openModal({ title: item.name, body: loadingNode(), downloadUrl: dl });
+      try {
+        var tu = await getThumbnailUrl(item);
+        var hi = document.createElement("img");
+        hi.className = "hh-od-modal-img"; hi.src = tu; hi.alt = item.name;
+        replaceModalBody(hi);
+      } catch (e) { replaceModalBody(errorNode("Preview failed: " + (e.message || e))); }
       return;
     }
-    if (OFFICE_EXTS[ext] && item.webUrl) {
-      window.open(item.webUrl, "_blank", "noopener");
+    if (ext === ".pdf" || isOffice) {
+      openModal({
+        title: item.name,
+        body: loadingNode(),
+        downloadUrl: dl,
+        officeUrl: isOffice ? item.webUrl : null
+      });
+      try {
+        var pu = await getPreviewUrl(item);
+        var ifr = document.createElement("iframe");
+        ifr.className = "hh-od-modal-iframe"; ifr.src = pu;
+        replaceModalBody(ifr);
+      } catch (e) { replaceModalBody(errorNode("Preview failed: " + (e.message || e))); }
       return;
     }
+
+    // Fallback: no preview path — let the browser decide (preview or save).
     if (dl) window.open(dl, "_blank", "noopener");
   }
 
-  function openModal(contentEl, title, downloadUrl) {
+  function openModal(opts) {
     closeModal();
     var modal = document.createElement("div");
     modal.id = "hh-od-modal"; modal.className = "hh-od-modal";
@@ -473,13 +518,22 @@
     var panel = document.createElement("div"); panel.className = "hh-od-modal-panel";
 
     var hdr = document.createElement("div"); hdr.className = "hh-od-modal-header";
-    var tt = document.createElement("span"); tt.className = "hh-od-modal-title"; tt.textContent = title;
+    var tt = document.createElement("span"); tt.className = "hh-od-modal-title"; tt.textContent = opts.title;
     var actions = document.createElement("span"); actions.className = "hh-od-modal-actions";
-    if (downloadUrl) {
-      var dl = document.createElement("a");
-      dl.className = "hh-od-btn"; dl.href = downloadUrl; dl.textContent = "Download";
-      dl.setAttribute("download", title); dl.target = "_blank"; dl.rel = "noopener";
-      actions.appendChild(dl);
+    if (opts.officeUrl) {
+      var oa = document.createElement("a");
+      oa.className = "hh-od-btn"; oa.href = opts.officeUrl;
+      oa.target = "_blank"; oa.rel = "noopener";
+      oa.textContent = "Open in Office";
+      actions.appendChild(oa);
+    }
+    if (opts.downloadUrl) {
+      var dla = document.createElement("a");
+      dla.className = "hh-od-btn"; dla.href = opts.downloadUrl;
+      dla.setAttribute("download", opts.title);
+      dla.target = "_blank"; dla.rel = "noopener";
+      dla.textContent = "Download";
+      actions.appendChild(dla);
     }
     var cls = document.createElement("button");
     cls.type = "button"; cls.className = "hh-od-btn"; cls.textContent = "Close";
@@ -488,12 +542,34 @@
     hdr.appendChild(tt); hdr.appendChild(actions);
 
     var body = document.createElement("div"); body.className = "hh-od-modal-body";
-    body.appendChild(contentEl);
+    if (opts.body) body.appendChild(opts.body);
 
     panel.appendChild(hdr); panel.appendChild(body);
     modal.appendChild(panel);
     document.body.appendChild(modal);
     document.addEventListener("keydown", modalKeyHandler);
+  }
+
+  function replaceModalBody(contentEl) {
+    var modal = document.getElementById("hh-od-modal");
+    if (!modal) return;  // user closed before the fetch returned
+    var body = modal.querySelector(".hh-od-modal-body");
+    if (!body) return;
+    body.innerHTML = "";
+    body.appendChild(contentEl);
+  }
+
+  function loadingNode() {
+    var d = document.createElement("div");
+    d.className = "hh-od-modal-status";
+    d.textContent = "Loading preview…";
+    return d;
+  }
+  function errorNode(msg) {
+    var d = document.createElement("div");
+    d.className = "hh-od-modal-status hh-od-modal-err";
+    d.textContent = msg;
+    return d;
   }
 
   function closeModal() {
@@ -613,7 +689,9 @@
       ".hh-od-modal-actions{display:flex;gap:6px;flex-shrink:0}" +
       ".hh-od-modal-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#222;overflow:auto}" +
       ".hh-od-modal-img{max-width:100%;max-height:100%;display:block;object-fit:contain}" +
-      ".hh-od-modal-iframe{width:100%;height:100%;min-height:70vh;border:0;background:#fff}";
+      ".hh-od-modal-iframe{width:100%;height:100%;min-height:70vh;border:0;background:#fff}" +
+      ".hh-od-modal-status{padding:40px;color:#ccc;font:14px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center}" +
+      ".hh-od-modal-err{color:#f88}";
     document.head.appendChild(st);
   }
 
