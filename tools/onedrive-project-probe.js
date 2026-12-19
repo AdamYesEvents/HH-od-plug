@@ -1,14 +1,17 @@
 /*!
  * HireHop OneDrive Module — project-page probe
- * One-shot console dump of a HireHop project page's context: `project_data`,
+ * One-shot console dump of a HireHop project page's context: `proj_data`,
  * tabs widget shape, Files-tab candidates, jQuery version. No Graph calls, no
  * DOM mutation. Read the dump, pick selectors, retire.
  *
- * Shipped alongside v1.3.0 onedrive-files via the v1.4.0-probe loader — on
- * job pages this tool no-ops (no project_data) and onedrive-files does its
+ * Shipped alongside v1.3.0 onedrive-files via the v1.4.0-probe-b loader —
+ * on job pages this tool no-ops (no proj_data) and onedrive-files does its
  * normal thing; on project pages it dumps and goes quiet.
  *
- * Version: 0.1.0
+ * Version: 0.2.0
+ *   v0.1.0 read window.project_data (nonexistent on HireHop project pages);
+ *   v0.2.0 reads window.proj_data (confirmed via console grep), falls back
+ *   to window.project_id for the ID if proj_data is empty.
  */
 (function () {
   "use strict";
@@ -67,11 +70,11 @@
 
   function dump() {
     if (LOGGED) return;
-    var pd = window.project_data;
+    var pd = window.proj_data;
     if (!pd) return;        // only fires on project pages
     LOGGED = true;
 
-    var candidateId   = pd.ID || pd.PROJECT_ID || pd.PROJECT || pd.id || null;
+    var candidateId   = pd.ID || pd.PROJECT_ID || pd.PROJECT || pd.id || window.project_id || null;
     var candidateDate = pd.CREATE_DATE || pd.CREATED || pd.DATE_CREATED || null;
     var candidateName = pd.NAME || pd.PROJECT_NAME || pd.TITLE || null;
     var candidateYear = String(candidateDate || "").substring(0, 4);
@@ -83,7 +86,8 @@
       note: "Copy this whole object back to the plugin build session.",
       url: location.href,
       is_project_page: /project\.php/i.test(location.pathname),
-      project_data_top_keys: Object.keys(pd).sort(),
+      proj_data_top_keys: Object.keys(pd).sort(),
+      window_project_id: window.project_id || null,
       candidate_fields: {
         ID:          candidateId,
         CREATE_DATE: candidateDate,
@@ -98,10 +102,10 @@
       hh_drag_style_present:   !!document.getElementById("hh_file_drag_overlay_style"),
       job_data_also_present:   !!window.job_data   // sanity: should be false on project.php
     };
-    console.log("[HH-OD] project-probe v0.1.0 context dump:", info);
+    console.log("[HH-OD] project-probe v0.2.0 context dump:", info);
   }
 
-  console.log("[HH-OD] project-probe v0.1.0 loaded");
+  console.log("[HH-OD] project-probe v0.2.0 loaded");
   function boot() {
     try { dump(); } catch (e) { console.warn("[HH-OD] project-probe error", e); }
     if (!LOGGED) setTimeout(boot, 1000);
