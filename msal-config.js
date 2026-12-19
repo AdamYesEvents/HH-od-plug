@@ -19,5 +19,4 @@ const loginRequest = {
 };
 
 const graphBase = 'https://graph.microsoft.com/v1.0';
-// Path-based site + default-drive addressing (no drive-id bootstrap).
-const graphDriveRootBase = '/sites/yeseventsltd.sharepoint.com:/sites/YesEventsLtd:/drive/root:';
+const graphSitePath = '/sites/yeseventsltd.sharepoint.com:/sites/YesEventsLtd';

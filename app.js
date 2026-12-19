@@ -1,5 +1,6 @@
 const msalInstance = new msal.PublicClientApplication(msalConfig);
 let account = null;
+let siteId = null;
 let currentPath = '/Jobs';
 
 async function init() {
@@ -20,6 +21,13 @@ async function init() {
 
   msalInstance.setActiveAccount(account);
   document.getElementById('user').textContent = account.username;
+
+  try {
+    siteId = (await graphGet(graphSitePath)).id;
+  } catch (err) {
+    return showError('Could not resolve SharePoint site: ' + err.message);
+  }
+
   navigate(currentPath);
 }
 
@@ -46,7 +54,7 @@ async function navigate(path) {
   const listEl = document.getElementById('list');
   listEl.innerHTML = '<li class="status">Loading…</li>';
   try {
-    const data = await graphGet(`${graphDriveRootBase}${path}:/children`);
+    const data = await graphGet(`/sites/${siteId}/drive/root:${path}:/children`);
     renderItems(data.value, path);
   } catch (e) {
     listEl.innerHTML = '<li class="status error"></li>';
