@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 0.9.0
+ * Version: 1.0.0
  */
 (function () {
   "use strict";
@@ -30,8 +30,10 @@
   var currentPath = null;
   var mountedFor = null;
   var fileInput = null;
+  var selected = {};             // id → true, for current folder's selection
+  var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v0.9.0 loaded");
+  console.log("[HH-OD] files tool v1.0.0 loaded");
 
   // ---- Auth bridge ---------------------------------------------------------
 
@@ -103,6 +105,8 @@
 
   async function navigate(path) {
     currentPath = path;
+    selected = {};                // selection resets on any folder change
+    lastAnchorIdx = null;
     var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return;
     ul.innerHTML = '<li class="hh-od-status">Loading…</li>';
@@ -112,6 +116,7 @@
       if (!siteId) siteId = (await graphGet(SITE_PATH)).id;
       var data = await graphGet("/sites/" + siteId + "/drive/root:" + path + ":/children");
       renderItems(data.value, path);
+      updateSelectionUI();
     } catch (e) {
       showErr(e.message || String(e));
     }
@@ -120,6 +125,7 @@
   function renderItems(items, basePath) {
     var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return;
+    ul.classList.remove("hh-od-has-selection");
     ul.innerHTML = "";
     items.sort(function (a, b) {
       var af = !!a.folder, bf = !!b.folder;
@@ -127,13 +133,22 @@
       return a.name.localeCompare(b.name);
     });
     if (!items.length) { ul.innerHTML = '<li class="hh-od-status">Empty folder</li>'; return; }
-    items.forEach(function (it) {
+    items.forEach(function (it, idx) {
       var li = document.createElement("li");
       li.className = it.folder ? "hh-od-row hh-od-folder" : "hh-od-row hh-od-file";
+      li._item = it;
+
+      var left = document.createElement("span"); left.className = "hh-od-left";
+      var cb = document.createElement("input");
+      cb.type = "checkbox"; cb.className = "hh-od-check";
+      cb.addEventListener("click", function (ev) { handleCheckboxClick(ev, idx); });
       var n = document.createElement("span"); n.className = "hh-od-name"; n.textContent = it.name;
+      left.appendChild(cb); left.appendChild(n);
+
       var m = document.createElement("span"); m.className = "hh-od-mod";
       m.textContent = it.lastModifiedDateTime ? new Date(it.lastModifiedDateTime).toLocaleString() : "";
-      li.appendChild(n); li.appendChild(m);
+
+      li.appendChild(left); li.appendChild(m);
       if (it.folder) {
         li.addEventListener("click", function () { navigate(basePath + "/" + it.name); });
       } else {
@@ -145,6 +160,72 @@
       }
       ul.appendChild(li);
     });
+  }
+
+  // ---- Selection -----------------------------------------------------------
+
+  function handleCheckboxClick(ev, idx) {
+    ev.stopPropagation();
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
+    if (!ul) return;
+    var rows = [].slice.call(ul.querySelectorAll(".hh-od-row"));
+    if (ev.shiftKey && lastAnchorIdx !== null) {
+      var newState = rows[idx].querySelector(".hh-od-check").checked;  // after browser default
+      var a = Math.min(lastAnchorIdx, idx), b = Math.max(lastAnchorIdx, idx);
+      for (var i = a; i <= b; i++) {
+        var c = rows[i].querySelector(".hh-od-check");
+        if (c) c.checked = newState;
+      }
+    } else {
+      lastAnchorIdx = idx;
+    }
+    syncSelectionFromDom();
+    updateSelectionUI();
+  }
+
+  function syncSelectionFromDom() {
+    selected = {};
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
+    if (!ul) return;
+    var rows = ul.querySelectorAll(".hh-od-row");
+    for (var i = 0; i < rows.length; i++) {
+      var cb = rows[i].querySelector(".hh-od-check");
+      if (cb && cb.checked && rows[i]._item) selected[rows[i]._item.id] = true;
+    }
+  }
+
+  function selectedItems() {
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
+    if (!ul) return [];
+    var out = [];
+    var rows = ul.querySelectorAll(".hh-od-row");
+    for (var i = 0; i < rows.length; i++) {
+      var cb = rows[i].querySelector(".hh-od-check");
+      if (cb && cb.checked && rows[i]._item) out.push(rows[i]._item);
+    }
+    return out;
+  }
+
+  function selectionCount() {
+    var n = 0; for (var k in selected) if (selected.hasOwnProperty(k)) n++; return n;
+  }
+
+  function updateSelectionUI() {
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
+    if (!ul) return;
+    var n = selectionCount();
+    if (n > 0) ul.classList.add("hh-od-has-selection");
+    else ul.classList.remove("hh-od-has-selection");
+    var renBtn = document.querySelector("#onedrive_tab .hh-od-rename-btn");
+    if (renBtn) {
+      renBtn.disabled = n !== 1;
+      renBtn.textContent = n === 1 ? "Rename (1)" : "Rename";
+    }
+    var delBtn = document.querySelector("#onedrive_tab .hh-od-del-btn");
+    if (delBtn) {
+      delBtn.disabled = n === 0;
+      delBtn.textContent = n > 0 ? "Delete (" + n + ")" : "Delete";
+    }
   }
 
   function renderBreadcrumb(path) {
@@ -271,6 +352,85 @@
     if (anyOk && dest === currentPath) navigate(dest);
   }
 
+  // ---- Delete / Rename ----------------------------------------------------
+
+  function confirmDelete(items) {
+    var msg;
+    if (items.length === 1) {
+      msg = 'Delete "' + items[0].name + '"?\n\nThis cannot be undone.';
+    } else if (items.length <= 3) {
+      msg = 'Delete ' + items.length + ' items?\n\n' +
+            items.map(function (i) { return '  ' + i.name; }).join('\n') +
+            '\n\nThis cannot be undone.';
+    } else {
+      msg = 'Delete ' + items.length + ' items?\n\nThis cannot be undone.';
+    }
+    return confirm(msg);
+  }
+
+  async function deleteSelected() {
+    var items = selectedItems();
+    if (!items.length) return;
+    if (!confirmDelete(items)) return;
+    if (!siteId) {
+      try { siteId = (await graphGet(SITE_PATH)).id; }
+      catch (e) { alert("Sign-in / site-resolve failed: " + e.message); return; }
+    }
+    var errors = [];
+    for (var i = 0; i < items.length; i++) {
+      try { await graphFetch("DELETE", "/sites/" + siteId + "/drive/items/" + items[i].id); }
+      catch (e) {
+        console.error("[HH-OD] delete failed", items[i].name, e);
+        errors.push({ name: items[i].name, err: e.message || String(e) });
+      }
+    }
+    await navigate(currentPath);  // clears selection + refreshes listing
+    errors.forEach(function (x) { failProgress(addProgressRow(x.name), x.err); });
+  }
+
+  function nameExtension(name) {
+    var dot = name.lastIndexOf(".");
+    return dot > 0 ? name.slice(dot) : "";
+  }
+  function validateName(name) {
+    if (!name || !name.trim()) return "Name can't be empty.";
+    if (/[\\\/:*?"<>|]/.test(name)) return "Name can't contain / \\ : * ? \" < > |";
+    return null;
+  }
+
+  async function renameSelected() {
+    var items = selectedItems();
+    if (items.length !== 1) return;
+    var item = items[0];
+    var oldName = item.name;
+    var raw = prompt("Rename to:", oldName);
+    if (raw === null) return;
+    var newName = raw.trim();
+    if (newName === oldName) return;
+    var err = validateName(newName);
+    if (err) { alert(err); return; }
+    var oldExt = nameExtension(oldName);
+    var newExt = nameExtension(newName);
+    if (oldExt !== newExt) {
+      var warn = newExt
+        ? "Changing the extension from '" + oldExt + "' to '" + newExt + "' may make the file unreadable. Continue?"
+        : "Removing the extension '" + oldExt + "' may make the file unreadable. Continue?";
+      if (!confirm(warn)) return;
+    }
+    if (!siteId) {
+      try { siteId = (await graphGet(SITE_PATH)).id; }
+      catch (e) { alert("Sign-in / site-resolve failed: " + e.message); return; }
+    }
+    try {
+      await graphFetch("PATCH", "/sites/" + siteId + "/drive/items/" + item.id,
+        JSON.stringify({ name: newName }), "application/json");
+      await navigate(currentPath);
+    } catch (e) {
+      console.error("[HH-OD] rename failed", e);
+      alert("Rename failed: " + (e.message || String(e)));
+    }
+  }
+
   function openPicker() {
     console.log("[HH-OD] upload button clicked");
     if (!fileInput) {
@@ -339,10 +499,18 @@
       ".hh-od-actions{display:flex;gap:6px;align-items:center}" +
       ".hh-od-btn{background:#fff;color:#333;border:1px solid #ccc;border-radius:4px;padding:6px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}" +
       ".hh-od-btn:hover{background:#f5f5f5;text-decoration:none}" +
+      ".hh-od-btn[disabled]{opacity:.4;cursor:default;pointer-events:none}" +
       ".hh-od-up-btn{background:#0a7;color:#fff;border-color:#0a7}" +
       ".hh-od-up-btn:hover{background:#086;color:#fff}" +
+      ".hh-od-del-btn:not([disabled]){color:#c00;border-color:#c00}" +
+      ".hh-od-del-btn:not([disabled]):hover{background:#ffecec}" +
       ".hh-od-list{list-style:none;margin:0;padding:0}" +
       ".hh-od-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid #eee}" +
+      ".hh-od-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1}" +
+      ".hh-od-left .hh-od-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".hh-od-check{margin:0;cursor:pointer;opacity:0;transition:opacity .15s}" +
+      ".hh-od-row:hover .hh-od-check{opacity:1}" +
+      ".hh-od-list.hh-od-has-selection .hh-od-check{opacity:1}" +
       ".hh-od-folder{cursor:pointer}" +
       ".hh-od-folder:hover,.hh-od-file:hover{background:#f5f8ff}" +
       ".hh-od-folder .hh-od-name{font-weight:600}" +
@@ -485,9 +653,11 @@
       '<div class="hh-od-toolbar">' +
         '<div class="hh-od-crumb"></div>' +
         '<div class="hh-od-actions">' +
-          '<a class="hh-od-btn hh-od-sp-link" target="_blank" rel="noopener">Open in SharePoint</a>' +
           '<button type="button" class="hh-od-btn hh-od-refresh-btn">Refresh</button>' +
           '<button type="button" class="hh-od-btn hh-od-up-btn">+ Upload</button>' +
+          '<button type="button" class="hh-od-btn hh-od-rename-btn" disabled>Rename</button>' +
+          '<button type="button" class="hh-od-btn hh-od-del-btn" disabled>Delete</button>' +
+          '<a class="hh-od-btn hh-od-sp-link" target="_blank" rel="noopener">Open in SharePoint</a>' +
         '</div>' +
       '</div>' +
       '<ul class="hh-od-list"><li class="hh-od-status">Signing in…</li></ul>';
@@ -499,6 +669,8 @@
     wrap.querySelector(".hh-od-refresh-btn").addEventListener("click", function () {
       if (currentPath) navigate(currentPath);
     });
+    wrap.querySelector(".hh-od-rename-btn").addEventListener("click", renameSelected);
+    wrap.querySelector(".hh-od-del-btn").addEventListener("click", deleteSelected);
 
     function swallow(e) { e.preventDefault(); e.stopPropagation(); }
     wrap.addEventListener("dragenter", function (e) { swallow(e); wrap.classList.add("hh-od-drop"); });
