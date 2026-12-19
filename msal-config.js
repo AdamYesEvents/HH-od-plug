@@ -18,7 +18,6 @@ const loginRequest = {
   scopes: ['Files.ReadWrite.All', 'Sites.ReadWrite.All', 'User.Read'],
 };
 
-// shortcut: hardcoded drive id for Yes Events Documents library (from Power Automate flow).
-// Upgrade when: we need multi-tenant support or the library moves.
-const graphDriveId = 'ef036d0c-7d52-46a2-a38d-f977d232814f';
 const graphBase = 'https://graph.microsoft.com/v1.0';
+// Path-based site + default-drive addressing (no drive-id bootstrap).
+const graphDriveRootBase = '/sites/yeseventsltd.sharepoint.com:/sites/YesEventsLtd:/drive/root:';

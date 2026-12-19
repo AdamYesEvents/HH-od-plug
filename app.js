@@ -46,7 +46,7 @@ async function navigate(path) {
   const listEl = document.getElementById('list');
   listEl.innerHTML = '<li class="status">Loading…</li>';
   try {
-    const data = await graphGet(`/drives/${graphDriveId}/root:${path}:/children`);
+    const data = await graphGet(`${graphDriveRootBase}${path}:/children`);
     renderItems(data.value, path);
   } catch (e) {
     listEl.innerHTML = '<li class="status error"></li>';
