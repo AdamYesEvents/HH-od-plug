@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.6.0
+ * Version: 1.6.1
  */
 (function () {
   "use strict";
@@ -33,12 +33,18 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.6.0 loaded");
+  console.log("[HH-OD] files tool v1.6.1 loaded");
 
   // Shortcut id → resolved /Jobs/{year}/{jobId} path. Populated on first click
   // of a linked-job row (reads the .url body and parses the folder path out).
   // Lives for the page's lifetime; the folder path is stable.
   var linkedJobCache = {};
+
+  // Set while the user has drilled into a linked job's folder tree from the
+  // project view. Breadcrumb reads it to render "Project files › Job 9088 ›
+  // ..." with both parents clickable. Cleared as soon as navigate() leaves
+  // the linked job's subtree (back to project root, or into another branch).
+  var linkedJobContext = null;    // { projectRootPath, jobId, jobRootPath } | null
 
   // jQuery UI button classes — reuse HireHop's own stylesheet instead of
   // inventing a look. Applied to every button and button-shaped <a>.
@@ -129,6 +135,11 @@
     currentPath = path;
     selected = {};                // selection resets on any folder change
     lastAnchorIdx = null;
+    // Leaving the linked-job subtree (back to project root, or anywhere else)
+    // clears the linked-job breadcrumb state.
+    if (linkedJobContext && path.indexOf(linkedJobContext.jobRootPath) !== 0) {
+      linkedJobContext = null;
+    }
     var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return;
     ul.innerHTML = '<li class="hh-od-status">Loading…</li>';
@@ -231,10 +242,19 @@
     return li;
   }
 
+  function enterLinkedJob(jobId, jobRootPath) {
+    linkedJobContext = {
+      projectRootPath: rootPath,
+      jobId: jobId,
+      jobRootPath: jobRootPath
+    };
+    navigate(jobRootPath);
+  }
+
   async function openLinkedJob(shortcut) {
     var jobId = shortcut._linkedJobId;
     var cached = linkedJobCache[shortcut.id];
-    if (cached) { navigate(cached); return; }
+    if (cached) { enterLinkedJob(jobId, cached); return; }
 
     // Parse the shortcut's URL= line out of its .url body. downloadUrl is
     // pre-signed, so no auth header needed on this fetch.
@@ -251,7 +271,7 @@
           if (pathMatch) {
             var path = "/Jobs/" + pathMatch[1] + "/" + pathMatch[2];
             linkedJobCache[shortcut.id] = path;
-            navigate(path);
+            enterLinkedJob(jobId, path);
             return;
           }
         }
@@ -266,7 +286,7 @@
     if (year && year.length === 4) {
       var fbPath = "/Jobs/" + year + "/" + jobId;
       linkedJobCache[shortcut.id] = fbPath;
-      navigate(fbPath);
+      enterLinkedJob(jobId, fbPath);
     } else {
       alert("Can't resolve linked job folder year. Try opening the shortcut in SharePoint.");
     }
@@ -342,13 +362,26 @@
     var crumb = document.querySelector("#onedrive_tab .hh-od-crumb");
     if (!crumb) return;
     crumb.innerHTML = "";
-    var rel = path.indexOf(rootPath) === 0 ? path.slice(rootPath.length) : "";
-    var parts = rel.split("/").filter(Boolean);
-    var ctx = getContext();
-    var rootLabel = ctx && ctx.mode === "project" ? "Project files" : "Job files";
-    var labels = [rootLabel].concat(parts);
-    var paths = [rootPath];
-    parts.forEach(function (p) { paths.push(paths[paths.length - 1] + "/" + p); });
+
+    var labels, paths;
+    if (linkedJobContext && path.indexOf(linkedJobContext.jobRootPath) === 0) {
+      // Inside a linked job: "Project files › Job 9088 › sub-parts…"
+      var relLJ = path.slice(linkedJobContext.jobRootPath.length);
+      var partsLJ = relLJ.split("/").filter(Boolean);
+      labels = ["Project files", "Job " + linkedJobContext.jobId].concat(partsLJ);
+      paths  = [linkedJobContext.projectRootPath, linkedJobContext.jobRootPath];
+      partsLJ.forEach(function (p) { paths.push(paths[paths.length - 1] + "/" + p); });
+    } else {
+      // Normal: "Project files" or "Job files" root + sub-parts
+      var rel = path.indexOf(rootPath) === 0 ? path.slice(rootPath.length) : "";
+      var parts = rel.split("/").filter(Boolean);
+      var ctx = getContext();
+      var rootLabel = ctx && ctx.mode === "project" ? "Project files" : "Job files";
+      labels = [rootLabel].concat(parts);
+      paths  = [rootPath];
+      parts.forEach(function (p) { paths.push(paths[paths.length - 1] + "/" + p); });
+    }
+
     labels.forEach(function (label, i) {
       if (i > 0) crumb.appendChild(document.createTextNode(" / "));
       if (i === labels.length - 1) {
@@ -1017,7 +1050,7 @@
           var key = ctx.mode + ":" + ctx.id;
           var panel = document.getElementById("onedrive_tab");
           if (mountedFor !== key) {
-            mountedFor = key; rootPath = null; currentPath = null;
+            mountedFor = key; rootPath = null; currentPath = null; linkedJobContext = null;
             switchToOneDriveTab();    // first visit — Files is hidden, nudge user to ours
             activate(ctx);
           } else if (panel && !panel.querySelector(".hh-od-view")) {
