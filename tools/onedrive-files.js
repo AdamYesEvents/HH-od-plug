@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.2.0
+ * Version: 1.3.0
  */
 (function () {
   "use strict";
@@ -33,7 +33,11 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.2.0 loaded");
+  console.log("[HH-OD] files tool v1.3.0 loaded");
+
+  // jQuery UI button classes — reuse HireHop's own stylesheet instead of
+  // inventing a look. Applied to every button and button-shaped <a>.
+  var UI_BTN = "ui-button ui-corner-all ui-widget";
 
   // ---- Auth bridge ---------------------------------------------------------
 
@@ -522,21 +526,21 @@
     var actions = document.createElement("span"); actions.className = "hh-od-modal-actions";
     if (opts.officeUrl) {
       var oa = document.createElement("a");
-      oa.className = "hh-od-btn"; oa.href = opts.officeUrl;
+      oa.className = "hh-od-btn " + UI_BTN; oa.href = opts.officeUrl;
       oa.target = "_blank"; oa.rel = "noopener";
       oa.textContent = "Open in Office";
       actions.appendChild(oa);
     }
     if (opts.downloadUrl) {
       var dla = document.createElement("a");
-      dla.className = "hh-od-btn"; dla.href = opts.downloadUrl;
+      dla.className = "hh-od-btn " + UI_BTN; dla.href = opts.downloadUrl;
       dla.setAttribute("download", opts.title);
       dla.target = "_blank"; dla.rel = "noopener";
       dla.textContent = "Download";
       actions.appendChild(dla);
     }
     var cls = document.createElement("button");
-    cls.type = "button"; cls.className = "hh-od-btn"; cls.textContent = "Close";
+    cls.type = "button"; cls.className = "hh-od-btn " + UI_BTN; cls.textContent = "Close";
     cls.addEventListener("click", closeModal);
     actions.appendChild(cls);
     hdr.appendChild(tt); hdr.appendChild(actions);
@@ -613,7 +617,12 @@
     var filesLi = filesAnchor.closest("li");
 
     var newLi = document.createElement("li");
-    newLi.className = filesLi.className;        // match jQuery UI tab li classes
+    // Copy jQuery UI's structural tab classes (ui-state-default, ui-corner-top,
+    // ui-tab) but strip anything that would make us look selected/hovered —
+    // tabs("refresh") re-applies those later on the right tab.
+    newLi.className = filesLi.className
+      .replace(/\bui-(state-active|state-hover|state-focus|tabs-active)\b/g, "")
+      .replace(/\s+/g, " ").trim();
     var a = document.createElement("a");
     a.href = "#onedrive_tab"; a.className = filesAnchor.className; a.textContent = "OneDrive";
     newLi.appendChild(a);
@@ -637,61 +646,61 @@
     if (document.getElementById("hh-od-style")) return;
     var st = document.createElement("style");
     st.id = "hh-od-style";
+    // HireHop tokens: Open Sans 13.2px, #004276 primary, #cc0000 accent,
+    // #362b36 text, #d8dcdf borders, 6px radius, 3px 3px 6px 0 #bbb shadow.
+    // Buttons carry `ui-button ui-corner-all ui-widget` so HireHop's own
+    // jQuery UI theme paints them — we only override what's specific to us
+    // (destructive text colour on Delete).
     st.textContent =
-      ".hh-od-view{padding:10px 14px;font:14px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;position:relative}" +
-      ".hh-od-view.hh-od-drop{outline:2px dashed #0a7;outline-offset:-6px;background:#f0faf5}" +
+      ".hh-od-view{padding:10px 14px;font:13.2px/1.5 'Open Sans',sans-serif;color:#362b36;position:relative}" +
+      ".hh-od-view.hh-od-drop{outline:2px dashed #004276;outline-offset:-6px;background:rgba(0,66,118,.05)}" +
       ".hh-od-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0 10px;flex-wrap:wrap}" +
       ".hh-od-crumb{color:#666;flex:1;min-width:0}" +
-      ".hh-od-crumb a{color:#0066cc;text-decoration:none;cursor:pointer}" +
+      ".hh-od-crumb a{color:#004276;text-decoration:none;cursor:pointer}" +
       ".hh-od-crumb a:hover{text-decoration:underline}" +
-      ".hh-od-crumb .hh-od-current{font-weight:600;color:#222}" +
+      ".hh-od-crumb .hh-od-current{font-weight:600;color:#362b36}" +
       ".hh-od-actions{display:flex;gap:6px;align-items:center}" +
-      ".hh-od-btn{background:#fff;color:#333;border:1px solid #ccc;border-radius:4px;padding:6px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}" +
-      ".hh-od-btn:hover{background:#f5f5f5;text-decoration:none}" +
-      ".hh-od-btn[disabled]{opacity:.4;cursor:default;pointer-events:none}" +
-      ".hh-od-up-btn{background:#0a7;color:#fff;border-color:#0a7}" +
-      ".hh-od-up-btn:hover{background:#086;color:#fff}" +
-      ".hh-od-del-btn:not([disabled]){color:#c00;border-color:#c00}" +
-      ".hh-od-del-btn:not([disabled]):hover{background:#ffecec}" +
+      // Delete: no red border/background — just accent-coloured text when live.
+      ".hh-od-del-btn.ui-button:not([disabled]){color:#cc0000}" +
       ".hh-od-list{list-style:none;margin:0;padding:0}" +
-      ".hh-od-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid #eee}" +
+      ".hh-od-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid #d8dcdf}" +
       ".hh-od-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1}" +
       ".hh-od-left .hh-od-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".hh-od-check{margin:0;cursor:pointer;opacity:0;transition:opacity .15s}" +
       ".hh-od-row:hover .hh-od-check{opacity:1}" +
       ".hh-od-list.hh-od-has-selection .hh-od-check{opacity:1}" +
       ".hh-od-folder{cursor:pointer}" +
-      ".hh-od-folder:hover,.hh-od-file:hover{background:#f5f8ff}" +
+      ".hh-od-folder:hover,.hh-od-file:hover{background:#f5f8fb}" +
       ".hh-od-folder .hh-od-name{font-weight:600}" +
-      ".hh-od-folder .hh-od-name::before{content:\"\\25B8  \";color:#4a9}" +
-      ".hh-od-file .hh-od-name::before{content:\"\\2219  \";color:#888}" +
-      ".hh-od-mod{color:#888;font-size:12px;white-space:nowrap}" +
-      ".hh-od-bar{flex:0 0 140px;height:6px;background:#eee;border-radius:3px;overflow:hidden}" +
-      ".hh-od-bar-fill{display:block;height:100%;background:#0a7;width:0;transition:width .2s}" +
-      ".hh-od-upload .hh-od-name{color:#0a7}" +
-      ".hh-od-upload.hh-od-err-row .hh-od-name{color:#c00}" +
-      ".hh-od-status{padding:14px;color:#888;text-align:center}" +
-      ".hh-od-err{color:#c00}" +
-      "#hh-od-drop-banner{position:fixed;top:0;left:0;right:0;z-index:100000;background:rgba(0,170,119,.92);color:#fff;padding:14px;font:600 16px/1 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center;pointer-events:none}" +
-      "#hh-od-tray{position:fixed;bottom:0;left:0;right:0;z-index:99999;background:#333;color:#fff;font:13px/1.2 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;box-shadow:0 -2px 8px rgba(0,0,0,.2);max-height:40vh;overflow-y:auto}" +
-      ".hh-od-tray-row{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid #444}" +
+      ".hh-od-folder .hh-od-name::before{content:\"\\25B8  \";color:#004276}" +
+      ".hh-od-file .hh-od-name::before{content:\"\\2219  \";color:#666}" +
+      ".hh-od-mod{color:#666;font-size:12px;white-space:nowrap}" +
+      ".hh-od-bar{flex:0 0 140px;height:6px;background:#d8dcdf;border-radius:3px;overflow:hidden}" +
+      ".hh-od-bar-fill{display:block;height:100%;background:#004276;width:0;transition:width .2s}" +
+      ".hh-od-upload .hh-od-name{color:#004276}" +
+      ".hh-od-upload.hh-od-err-row .hh-od-name{color:#cc0000}" +
+      ".hh-od-status{padding:14px;color:#666;text-align:center}" +
+      ".hh-od-err{color:#cc0000}" +
+      "#hh-od-drop-banner{position:fixed;top:0;left:0;right:0;z-index:100000;background:#004276;color:#fff;padding:14px;font:600 16px/1 'Open Sans',sans-serif;text-align:center;pointer-events:none;box-shadow:3px 3px 6px 0 #bbb}" +
+      "#hh-od-tray{position:fixed;bottom:0;left:0;right:0;z-index:99999;background:#fff;color:#362b36;font:13.2px/1.4 'Open Sans',sans-serif;border-top:1px solid #d8dcdf;box-shadow:0 -3px 6px 0 #bbb;max-height:40vh;overflow-y:auto}" +
+      ".hh-od-tray-row{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid #d8dcdf}" +
       ".hh-od-tray-row:first-child{border-top:0}" +
       ".hh-od-tray-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
-      ".hh-od-tray-bar{flex:0 0 160px;height:4px;background:#555;border-radius:2px;overflow:hidden}" +
-      ".hh-od-tray-fill{display:block;height:100%;background:#0a7;width:0;transition:width .2s}" +
-      ".hh-od-tray-pct{flex:0 0 40px;text-align:right;color:#aaa;font-variant-numeric:tabular-nums}" +
-      ".hh-od-tray-err{background:#5a1b1b}" +
-      ".hh-od-tray-err .hh-od-tray-name{color:#ffb}" +
+      ".hh-od-tray-bar{flex:0 0 160px;height:4px;background:#d8dcdf;border-radius:2px;overflow:hidden}" +
+      ".hh-od-tray-fill{display:block;height:100%;background:#004276;width:0;transition:width .2s}" +
+      ".hh-od-tray-pct{flex:0 0 40px;text-align:right;color:#666;font-variant-numeric:tabular-nums}" +
+      ".hh-od-tray-err{background:#fde0e0}" +
+      ".hh-od-tray-err .hh-od-tray-name{color:#cc0000}" +
       ".hh-od-modal{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.75);z-index:100001;display:flex;align-items:center;justify-content:center;padding:4vh 4vw}" +
-      ".hh-od-modal-panel{background:#fff;border-radius:6px;box-shadow:0 10px 40px rgba(0,0,0,.4);max-width:100%;max-height:100%;width:1000px;display:flex;flex-direction:column;overflow:hidden}" +
-      ".hh-od-modal-header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid #eee;background:#fafafa}" +
-      ".hh-od-modal-title{font:600 14px/1.2 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;color:#222;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".hh-od-modal-panel{background:#fff;border:1px solid #d8dcdf;border-radius:6px;box-shadow:3px 3px 6px 0 #bbb;max-width:100%;max-height:100%;width:1000px;display:flex;flex-direction:column;overflow:hidden;font:13.2px/1.5 'Open Sans',sans-serif;color:#362b36}" +
+      ".hh-od-modal-header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid #d8dcdf;background:#fafafa}" +
+      ".hh-od-modal-title{font:600 14px/1.2 'Open Sans',sans-serif;color:#362b36;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".hh-od-modal-actions{display:flex;gap:6px;flex-shrink:0}" +
-      ".hh-od-modal-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#222;overflow:auto}" +
+      ".hh-od-modal-body{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#f5f5f5;overflow:auto}" +
       ".hh-od-modal-img{max-width:100%;max-height:100%;display:block;object-fit:contain}" +
       ".hh-od-modal-iframe{width:100%;height:100%;min-height:70vh;border:0;background:#fff}" +
-      ".hh-od-modal-status{padding:40px;color:#ccc;font:14px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center}" +
-      ".hh-od-modal-err{color:#f88}";
+      ".hh-od-modal-status{padding:40px;color:#666;font:13.2px/1.5 'Open Sans',sans-serif;text-align:center}" +
+      ".hh-od-modal-err{color:#cc0000}";
     document.head.appendChild(st);
   }
 
@@ -812,11 +821,11 @@
       '<div class="hh-od-toolbar">' +
         '<div class="hh-od-crumb"></div>' +
         '<div class="hh-od-actions">' +
-          '<button type="button" class="hh-od-btn hh-od-refresh-btn">Refresh</button>' +
-          '<button type="button" class="hh-od-btn hh-od-up-btn">+ Upload</button>' +
-          '<button type="button" class="hh-od-btn hh-od-rename-btn" disabled>Rename</button>' +
-          '<button type="button" class="hh-od-btn hh-od-del-btn" disabled>Delete</button>' +
-          '<a class="hh-od-btn hh-od-sp-link" target="_blank" rel="noopener">Open in SharePoint</a>' +
+          '<button type="button" class="hh-od-btn hh-od-refresh-btn ' + UI_BTN + '">Refresh</button>' +
+          '<button type="button" class="hh-od-btn hh-od-up-btn ' + UI_BTN + '">+ Upload</button>' +
+          '<button type="button" class="hh-od-btn hh-od-rename-btn ' + UI_BTN + '" disabled>Rename</button>' +
+          '<button type="button" class="hh-od-btn hh-od-del-btn ' + UI_BTN + '" disabled>Delete</button>' +
+          '<a class="hh-od-btn hh-od-sp-link ' + UI_BTN + '" target="_blank" rel="noopener">Open in SharePoint</a>' +
         '</div>' +
       '</div>' +
       '<ul class="hh-od-list"><li class="hh-od-status">Signing in…</li></ul>';
