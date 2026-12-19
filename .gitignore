@@ -1,0 +1,10 @@
+.DS_Store
+Thumbs.db
+*.log
+.env
+.vscode/
+node_modules/
+
+# Planning / internal — never commit
+GOALS.md
+ENTRA_SETUP.md
