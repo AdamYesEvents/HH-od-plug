@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.4.0
+ * Version: 1.6.0
  */
 (function () {
   "use strict";
@@ -33,7 +33,12 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.4.0 loaded");
+  console.log("[HH-OD] files tool v1.6.0 loaded");
+
+  // Shortcut id → resolved /Jobs/{year}/{jobId} path. Populated on first click
+  // of a linked-job row (reads the .url body and parses the folder path out).
+  // Lives for the page's lifetime; the folder path is stable.
+  var linkedJobCache = {};
 
   // jQuery UI button classes — reuse HireHop's own stylesheet instead of
   // inventing a look. Applied to every button and button-shaped <a>.
@@ -139,17 +144,42 @@
     }
   }
 
+  // Power Automate creates Link to job - {jobId}.url shortcut files in each
+  // project folder when a job is assigned to the project.
+  var LINKED_JOB_RE = /^Link to job - (\d+)\.url$/i;
+
   function renderItems(items, basePath) {
     var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return;
     ul.classList.remove("hh-od-has-selection");
     ul.innerHTML = "";
+
+    // Linked-jobs: on the project ROOT only, pull shortcut .url files out of
+    // the main list and render them at the bottom under a divider. Elsewhere
+    // (drilled sub-folders, jobs) they stay as regular file rows.
+    var ctx = getContext();
+    var isProjectRoot = ctx && ctx.mode === "project" && basePath === rootPath;
+    var shortcuts = [];
+    if (isProjectRoot) {
+      var remainder = [];
+      items.forEach(function (it) {
+        var m = !it.folder && it.name && it.name.match(LINKED_JOB_RE);
+        if (m) { it._linkedJobId = m[1]; shortcuts.push(it); }
+        else { remainder.push(it); }
+      });
+      items = remainder;
+    }
+
     items.sort(function (a, b) {
       var af = !!a.folder, bf = !!b.folder;
       if (af !== bf) return af ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-    if (!items.length) { ul.innerHTML = '<li class="hh-od-status">Empty folder</li>'; return; }
+
+    if (!items.length && !shortcuts.length) {
+      ul.innerHTML = '<li class="hh-od-status">Empty folder</li>'; return;
+    }
+
     items.forEach(function (it, idx) {
       var li = document.createElement("li");
       li.className = it.folder ? "hh-od-row hh-od-folder" : "hh-od-row hh-od-file";
@@ -174,6 +204,72 @@
       }
       ul.appendChild(li);
     });
+
+    if (shortcuts.length) {
+      shortcuts.sort(function (a, b) { return Number(a._linkedJobId) - Number(b._linkedJobId); });
+      var divider = document.createElement("li");
+      divider.className = "hh-od-divider";
+      divider.textContent = "Linked jobs";
+      ul.appendChild(divider);
+      shortcuts.forEach(function (sc) { ul.appendChild(buildLinkedJobRow(sc)); });
+    }
+  }
+
+  function buildLinkedJobRow(shortcut) {
+    // No checkbox: shortcuts are managed by Power Automate (job.updated on
+    // assignment/un-assignment), not by hand. Rename/delete here would be
+    // meaningless or get re-created.
+    var li = document.createElement("li");
+    li.className = "hh-od-row hh-od-folder hh-od-linked-job";
+    var left = document.createElement("span"); left.className = "hh-od-left";
+    var n = document.createElement("span"); n.className = "hh-od-name";
+    n.textContent = "Job " + shortcut._linkedJobId;
+    left.appendChild(n);
+    var mod = document.createElement("span"); mod.className = "hh-od-mod"; mod.textContent = "";
+    li.appendChild(left); li.appendChild(mod);
+    li.addEventListener("click", function () { openLinkedJob(shortcut); });
+    return li;
+  }
+
+  async function openLinkedJob(shortcut) {
+    var jobId = shortcut._linkedJobId;
+    var cached = linkedJobCache[shortcut.id];
+    if (cached) { navigate(cached); return; }
+
+    // Parse the shortcut's URL= line out of its .url body. downloadUrl is
+    // pre-signed, so no auth header needed on this fetch.
+    try {
+      var dl = shortcut["@microsoft.graph.downloadUrl"];
+      if (dl) {
+        var body = await (await fetch(dl)).text();
+        var urlMatch = body.match(/URL\s*=\s*(\S+)/i);
+        if (urlMatch) {
+          // SharePoint shortcut URLs look like
+          //   https://{tenant}.sharepoint.com/sites/.../Shared%20Documents/Jobs/2026/9088
+          var decoded = decodeURIComponent(urlMatch[1]);
+          var pathMatch = decoded.match(/\/Jobs\/(\d{4})\/(\d+)/i);
+          if (pathMatch) {
+            var path = "/Jobs/" + pathMatch[1] + "/" + pathMatch[2];
+            linkedJobCache[shortcut.id] = path;
+            navigate(path);
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("[HH-OD] linked-job URL parse failed, using project-year fallback", e);
+    }
+
+    // Fallback: assume same year as the project (correct most of the time).
+    var ctx = getContext();
+    var year = ctx && ctx.createDate ? String(ctx.createDate).substring(0, 4) : null;
+    if (year && year.length === 4) {
+      var fbPath = "/Jobs/" + year + "/" + jobId;
+      linkedJobCache[shortcut.id] = fbPath;
+      navigate(fbPath);
+    } else {
+      alert("Can't resolve linked job folder year. Try opening the shortcut in SharePoint.");
+    }
   }
 
   // ---- Selection -----------------------------------------------------------
@@ -679,6 +775,7 @@
       ".hh-od-del-btn.ui-button:not([disabled]){color:#cc0000}" +
       ".hh-od-list{list-style:none;margin:0;padding:0}" +
       ".hh-od-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid #d8dcdf}" +
+      ".hh-od-divider{padding:14px 6px 6px;color:#666;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;border-top:1px solid #d8dcdf;margin-top:8px;list-style:none}" +
       ".hh-od-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1}" +
       ".hh-od-left .hh-od-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
       ".hh-od-check{margin:0;cursor:pointer;opacity:0;transition:opacity .15s}" +
