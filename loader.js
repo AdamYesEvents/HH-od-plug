@@ -2,7 +2,7 @@
  * HireHop OneDrive Module — loader
  * Paste the tagged jsDelivr URL of THIS file into HireHop:
  *   Settings -> Company Settings -> Plugins
- *   https://cdn.jsdelivr.net/gh/AdamYesEvents/HH-od-plug@v1.4.0-probe-b/loader.js
+ *   https://cdn.jsdelivr.net/gh/AdamYesEvents/HH-od-plug@v1.4.0/loader.js
  *
  * The loader URL is pinned to a tag (hard versioning) so HireHop always loads a
  * fixed loader. Each tool is pinned to a tag too so the CDN never serves a stale
@@ -11,19 +11,16 @@
  * Load via jsDelivr (serves application/javascript), NOT raw.githubusercontent.com
  * (text/plain + nosniff, will not execute).
  *
- * Version: 1.4.0-probe-b  (discovery-only tag — project probe reads
- *   window.proj_data, HireHop's actual global on project pages; v1.4.0-probe
- *   read project_data which doesn't exist. Jobs still load v1.3.0 and are
- *   unchanged. Swap back to v1.3.0 once we have the dump.)
+ * Version: 1.4.0
  */
 (function () {
   var REPO = "AdamYesEvents/HH-od-plug";
   var TOOLS = {
-    "onedrive-probe":         { on: false, ref: "v0.1.0" },          // historical job probe
-    "onedrive-project-probe": { on: true,  ref: "v1.4.0-probe-b" },  // one-shot project-page dump
-    "onedrive-files":         { on: true,  ref: "v1.3.0" }           // shipping — jobs continue to work
+    "onedrive-probe":         { on: false, ref: "v0.1.0" },         // historical job probe
+    "onedrive-project-probe": { on: false, ref: "v1.4.0-probe-b" }, // one-shot project-page probe, retired
+    "onedrive-files":         { on: true,  ref: "v1.4.0" }          // jobs + projects, native Files hidden
   };
-  console.log("[HH-OD] loader v1.4.0-probe-b loaded");
+  console.log("[HH-OD] loader v1.4.0 loaded");
   Object.keys(TOOLS).forEach(function (name) {
     var cfg = TOOLS[name];
     if (!cfg || !cfg.on) return;

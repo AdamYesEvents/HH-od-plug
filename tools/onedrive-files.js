@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.3.0
+ * Version: 1.4.0
  */
 (function () {
   "use strict";
@@ -26,18 +26,31 @@
   var tokenExpiresMs = 0;
   var account = null;
   var siteId = null;
-  var jobRootPath = null;
+  var rootPath = null;           // /Jobs/{year}/{id} for the current entity
   var currentPath = null;
   var mountedFor = null;
   var fileInput = null;
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.3.0 loaded");
+  console.log("[HH-OD] files tool v1.4.0 loaded");
 
   // jQuery UI button classes — reuse HireHop's own stylesheet instead of
   // inventing a look. Applied to every button and button-shaped <a>.
   var UI_BTN = "ui-button ui-corner-all ui-widget";
+
+  // Job and project pages both land here. HireHop uses `window.job_data` for
+  // jobs and `window.proj_data` for projects (confirmed by the v1.4.0-probe-b
+  // dump: project pages have proj_data.ID + proj_data.CREATE_DATE +
+  // proj_data.PROJECT_NAME, same jQuery UI tabs widget, same #files_tab id,
+  // same drag overlay). Both map to folders at /Jobs/{year}/{id}.
+  function getContext() {
+    var jd = window.job_data;
+    if (jd && jd.ID) return { mode: "job",     id: jd.ID, createDate: jd.CREATE_DATE, name: jd.JOB_NAME };
+    var pd = window.proj_data;
+    if (pd && pd.ID) return { mode: "project", id: pd.ID, createDate: pd.CREATE_DATE, name: pd.PROJECT_NAME };
+    return null;
+  }
 
   // ---- Auth bridge ---------------------------------------------------------
 
@@ -94,12 +107,12 @@
 
   // ---- Paths + rendering ---------------------------------------------------
 
-  function computeRootPath() {
-    var jd = window.job_data || {};
-    var id = jd.ID;
-    var year = String(jd.CREATE_DATE || "").substring(0, 4);
-    if (!id || year.length !== 4) return null;
-    return "/Jobs/" + year + "/" + id;
+  function computeRootPath(ctx) {
+    if (!ctx) ctx = getContext();
+    if (!ctx) return null;
+    var year = String(ctx.createDate || "").substring(0, 4);
+    if (!ctx.id || year.length !== 4) return null;
+    return "/Jobs/" + year + "/" + ctx.id;
   }
 
   function sharepointUrlFor(path) {
@@ -233,10 +246,12 @@
     var crumb = document.querySelector("#onedrive_tab .hh-od-crumb");
     if (!crumb) return;
     crumb.innerHTML = "";
-    var rel = path.indexOf(jobRootPath) === 0 ? path.slice(jobRootPath.length) : "";
+    var rel = path.indexOf(rootPath) === 0 ? path.slice(rootPath.length) : "";
     var parts = rel.split("/").filter(Boolean);
-    var labels = ["Job files"].concat(parts);
-    var paths = [jobRootPath];
+    var ctx = getContext();
+    var rootLabel = ctx && ctx.mode === "project" ? "Project files" : "Job files";
+    var labels = [rootLabel].concat(parts);
+    var paths = [rootPath];
     parts.forEach(function (p) { paths.push(paths[paths.length - 1] + "/" + p); });
     labels.forEach(function (label, i) {
       if (i > 0) crumb.appendChild(document.createTextNode(" / "));
@@ -320,7 +335,7 @@
   }
 
   async function uploadAll(files, inTray) {
-    console.log("[HH-OD] uploadAll", { count: files && files.length, currentPath: currentPath, jobRootPath: jobRootPath, siteId: siteId, inTray: !!inTray });
+    console.log("[HH-OD] uploadAll", { count: files && files.length, currentPath: currentPath, rootPath: rootPath, siteId: siteId, inTray: !!inTray });
     if (!files || !files.length) return;
     var add = inTray ? addTrayRow : addProgressRow;
     var update = inTray ? updateTrayProgress : updateProgress;
@@ -335,7 +350,7 @@
         return;
       }
     }
-    var dest = currentPath || jobRootPath;
+    var dest = currentPath || rootPath;
     var list = Array.prototype.slice.call(files);
     var rows = list.map(function (f) { return add(f.name); });
     var anyOk = false;
@@ -767,10 +782,10 @@
     setTimeout(function () { removeTrayRow(row); }, 5000);
   }
 
-  function rerouteDropToJobRoot(fileList) {
-    jobRootPath = jobRootPath || computeRootPath();
-    if (!jobRootPath) return;
-    currentPath = jobRootPath;      // so refresh-after-upload targets root if the panel exists
+  function rerouteDropToEntityRoot(fileList) {
+    rootPath = rootPath || computeRootPath();
+    if (!rootPath) return;
+    currentPath = rootPath;         // so refresh-after-upload targets root if the panel exists
     uploadAll(fileList, true);      // true = render progress in the bottom tray
   }
 
@@ -796,7 +811,7 @@
         if (!isFileDrag(e)) return;
         if (inOurTab(e)) return;      // our own listeners handle it
         e.preventDefault(); e.stopPropagation();
-        if (window.job_data) showDropBanner();
+        if (getContext()) showDropBanner();
       }, true);                       // capture — see it before HireHop
     });
     document.addEventListener("drop", function (e) {
@@ -804,10 +819,10 @@
       if (inOurTab(e)) return;
       e.preventDefault(); e.stopPropagation();
       hideDropBanner();
-      if (!window.job_data) return;   // not on a job page: just block
+      if (!getContext()) return;      // not on a job/project page: just block
       var files = e.dataTransfer && e.dataTransfer.files;
       if (!files || !files.length) return;
-      rerouteDropToJobRoot(Array.prototype.slice.call(files));
+      rerouteDropToEntityRoot(Array.prototype.slice.call(files));
     }, true);
   }
 
@@ -852,33 +867,64 @@
     });
   }
 
-  async function activate() {
-    jobRootPath = computeRootPath();
-    if (!jobRootPath) return;
+  async function activate(ctx) {
+    rootPath = computeRootPath(ctx);
+    if (!rootPath) return;
     mount();
-    try { await navigate(jobRootPath); }
+    try { await navigate(rootPath); }
     catch (e) { showErr(e.message || String(e)); }
   }
 
-  function oneDriveTabVisible() {
+  // Hide the native Files tab on job AND project pages (OneDrive replaces its
+  // purpose). Re-query each tick — if HireHop re-renders the tabs widget, a
+  // stale DOM ref would miss the new li/panel.
+  function hideNativeFiles() {
+    var panel = document.getElementById("files_tab");
+    if (panel && panel.style.display !== "none") panel.style.display = "none";
+    var a = document.querySelector('a[href="#files_tab"]');
+    if (a) {
+      var li = a.closest("li");
+      if (li && li.style.display !== "none") li.style.display = "none";
+    }
+  }
+
+  // Programmatically switch to our OneDrive tab via the jQuery UI tabs widget.
+  // Used on first mount per job/project — Files was likely active and we just
+  // hid it, so without this the user sees a blank area.
+  function switchToOneDriveTab() {
+    if (!window.jQuery) return;
     var panel = document.getElementById("onedrive_tab");
-    return !!(panel && panel.offsetParent !== null);
+    if (!panel) return;
+    var widget = panel.closest(".ui-tabs");
+    if (!widget) return;
+    var nav = widget.querySelector(".ui-tabs-nav");
+    if (!nav) return;
+    var lis = [].slice.call(nav.children).filter(function (n) { return n.tagName === "LI"; });
+    var idx = -1;
+    for (var i = 0; i < lis.length; i++) {
+      var a = lis[i].querySelector("a");
+      if (a && a.getAttribute("href") === "#onedrive_tab") { idx = i; break; }
+    }
+    if (idx < 0) return;
+    try { window.jQuery(widget).tabs("option", "active", idx); }
+    catch (e) { console.warn("[HH-OD] tabs activate failed", e); }
   }
 
   function boot() {
     try {
-      if (window.job_data) {
+      var ctx = getContext();
+      if (ctx) {
         killHireHopDragDrop();
-        injectOneDriveTab();
-        if (oneDriveTabVisible()) {
-          var jd = window.job_data;
-          var key = String(jd.ID || "");
+        if (injectOneDriveTab()) {
+          hideNativeFiles();          // every tick, in case HireHop re-renders
+          var key = ctx.mode + ":" + ctx.id;
           var panel = document.getElementById("onedrive_tab");
           if (mountedFor !== key) {
-            mountedFor = key; jobRootPath = null; currentPath = null;
-            activate();
+            mountedFor = key; rootPath = null; currentPath = null;
+            switchToOneDriveTab();    // first visit — Files is hidden, nudge user to ours
+            activate(ctx);
           } else if (panel && !panel.querySelector(".hh-od-view")) {
-            mountedFor = null;
+            mountedFor = null;        // HireHop blew the panel away; re-mount next tick
           }
         }
       }
