@@ -8,7 +8,7 @@
  * on the harness's origin where PKCE/state/nonce all work; here we just hold the
  * returned access token in memory until it expires, then re-popup.
  *
- * Version: 0.5.0
+ * Version: 0.6.0
  */
 (function () {
   "use strict";
@@ -29,7 +29,7 @@
   var mountedFor = null;
   var fileInput = null;
 
-  console.log("[HH-OD] files tool v0.5.0 loaded");
+  console.log("[HH-OD] files tool v0.6.0 loaded");
 
   function ensureAuth() {
     if (accessToken && Date.now() < tokenExpiresMs - 60000) return Promise.resolve();
@@ -211,6 +211,7 @@
   }
 
   async function uploadOne(file, destPath, onProgress) {
+    console.log("[HH-OD] upload start", { name: file.name, size: file.size, dest: destPath, siteId: siteId });
     if (file.size > MAX_UPLOAD) {
       throw new Error("Too large (" + Math.round(file.size / 1024 / 1024) + " MB, max " + (MAX_UPLOAD / 1024 / 1024) + " MB). Use OneDrive directly.");
     }
@@ -222,6 +223,7 @@
       JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "rename" } }),
       "application/json"
     );
+    console.log("[HH-OD] got upload session", { uploadUrl: (session && session.uploadUrl || "").slice(0, 100) });
     var uploadUrl = session.uploadUrl;
 
     for (var start = 0; start < file.size; start += CHUNK) {
@@ -241,10 +243,11 @@
   }
 
   async function uploadAll(files) {
+    console.log("[HH-OD] uploadAll", { count: files && files.length, currentPath: currentPath, jobRootPath: jobRootPath, siteId: siteId });
     if (!files || !files.length) return;
     if (!siteId) {
-      try { siteId = (await graphGet(SITE_PATH)).id; }
-      catch (e) { showErr("Could not resolve site: " + e.message); return; }
+      try { siteId = (await graphGet(SITE_PATH)).id; console.log("[HH-OD] resolved siteId", siteId); }
+      catch (e) { console.error("[HH-OD] site resolve failed", e); showErr("Could not resolve site: " + e.message); return; }
     }
     var dest = currentPath || jobRootPath;
     var list = Array.prototype.slice.call(files);
@@ -255,9 +258,11 @@
         await uploadOne(list[i], dest, (function (row) {
           return function (frac) { updateProgress(row, frac); };
         })(rows[i]));
+        console.log("[HH-OD] upload done", list[i].name);
         removeProgress(rows[i]);
         anyOk = true;
       } catch (e) {
+        console.error("[HH-OD] upload failed", list[i].name, e);
         failProgress(rows[i], e.message || String(e));
       }
     }
@@ -265,12 +270,14 @@
   }
 
   function openPicker() {
+    console.log("[HH-OD] upload button clicked");
     if (!fileInput) {
       fileInput = document.createElement("input");
       fileInput.type = "file";
       fileInput.multiple = true;
       fileInput.style.display = "none";
       fileInput.addEventListener("change", function () {
+        console.log("[HH-OD] picker change", fileInput.files && fileInput.files.length);
         var f = fileInput.files;
         fileInput.value = "";          // allow re-picking the same file
         uploadAll(f);
