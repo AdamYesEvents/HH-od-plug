@@ -2,7 +2,7 @@
  * HireHop OneDrive Module — loader
  * Paste the tagged jsDelivr URL of THIS file into HireHop:
  *   Settings -> Company Settings -> Plugins
- *   https://cdn.jsdelivr.net/gh/AdamYesEvents/HH-od-plug@v1.6.1/loader.js
+ *   https://cdn.jsdelivr.net/gh/AdamYesEvents/HH-od-plug@v1.7.0/loader.js
  *
  * The loader URL is pinned to a tag (hard versioning) so HireHop always loads a
  * fixed loader. Each tool is pinned to a tag too so the CDN never serves a stale
@@ -11,16 +11,16 @@
  * Load via jsDelivr (serves application/javascript), NOT raw.githubusercontent.com
  * (text/plain + nosniff, will not execute).
  *
- * Version: 1.6.1
+ * Version: 1.7.0
  */
 (function () {
   var REPO = "AdamYesEvents/HH-od-plug";
   var TOOLS = {
     "onedrive-probe":         { on: false, ref: "v0.1.0" },         // historical job probe
     "onedrive-project-probe": { on: false, ref: "v1.4.0-probe-b" }, // one-shot project-page probe, retired
-    "onedrive-files":         { on: true,  ref: "v1.6.1" }          // jobs + projects + linked-jobs breadcrumb
+    "onedrive-files":         { on: true,  ref: "v1.7.0" }          // + missing-folder Create flow
   };
-  console.log("[HH-OD] loader v1.6.1 loaded");
+  console.log("[HH-OD] loader v1.7.0 loaded");
   Object.keys(TOOLS).forEach(function (name) {
     var cfg = TOOLS[name];
     if (!cfg || !cfg.on) return;

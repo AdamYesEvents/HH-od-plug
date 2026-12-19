@@ -9,7 +9,10 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.6.1
+ * Version: 1.7.0
+ *   (feature: missing-folder flow — Create button + Power Automate HTTP
+ *   flow for /Jobs/{year}/{id} provisioning. Was "v1.5.0" in the backlog
+ *   but ships as 1.7.0 since 1.6.x already published.)
  */
 (function () {
   "use strict";
@@ -22,6 +25,13 @@
   var MAX_UPLOAD = 500 * 1024 * 1024;   // 500 MB
   var CHUNK = 5 * 1024 * 1024;           // 5 MB
 
+  // Power Automate HTTP-triggered flow for creating a missing /Jobs/{year}/{id}
+  // folder on demand. The `key` is a casual-abuse filter, NOT real auth — the
+  // loader JS is public so anyone can read it out. Real mitigation later:
+  // validate the user's Entra access token in the flow.
+  var PA_CREATE_FLOW_URL = "https://default3f003cd9904a4304b0c160f4552277.e3.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/13/workflows/634322ef109644828084307775a284a5/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=dyTqRzY6-u2qQJX1WqqGuupaubOgaazaP6rrJ8dkHwM";
+  var PA_CREATE_KEY = "hh-od-7fK3qPzLm9";
+
   var accessToken = null;
   var tokenExpiresMs = 0;
   var account = null;
@@ -33,7 +43,13 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.6.1 loaded");
+  console.log("[HH-OD] files tool v1.7.0 loaded");
+
+  // When a POST to the Create flow has just succeeded, hold the rootPath here
+  // so the next navigate()'s 404 (SharePoint→Graph indexing lag) shows the
+  // propagation-wait state instead of looping back to the Create button.
+  // Cleared on next successful list or on entity change.
+  var createJustSentFor = null;
 
   // Shortcut id → resolved /Jobs/{year}/{jobId} path. Populated on first click
   // of a linked-job row (reads the .url body and parses the folder path out).
@@ -110,7 +126,11 @@
       headers.Authorization = "Bearer " + token;
       r = await fetch(GRAPH + path, { method: method, headers: headers, body: body });
     }
-    if (!r.ok) throw new Error("Graph " + r.status + ": " + (await r.text()));
+    if (!r.ok) {
+      var gerr = new Error("Graph " + r.status + ": " + (await r.text()));
+      gerr.status = r.status;
+      throw gerr;
+    }
     var ct = r.headers.get("content-type") || "";
     return ct.indexOf("application/json") === 0 ? r.json() : null;
   }
@@ -148,10 +168,24 @@
     try {
       if (!siteId) siteId = (await graphGet(SITE_PATH)).id;
       var data = await graphGet("/sites/" + siteId + "/drive/root:" + path + ":/children");
+      createJustSentFor = null;    // folder exists now; reset the one-shot flag
       renderItems(data.value, path);
       updateSelectionUI();
     } catch (e) {
-      showErr(e.message || String(e));
+      // Entity root not found → friendly "Create folder" empty state.
+      // Deeper 404s (drilled sub-folders) stay as red errors.
+      if (e.status === 404 && path === rootPath) {
+        if (createJustSentFor === rootPath) {
+          // We just POSTed Create and SharePoint→Graph indexing is still
+          // catching up. Don't re-POST — tell the user to Refresh.
+          createJustSentFor = null;
+          showPropagationWait();
+        } else {
+          showCreateFolderPrompt(getContext());
+        }
+      } else {
+        showErr(e.message || String(e));
+      }
     }
   }
 
@@ -408,6 +442,82 @@
     var li = document.createElement("li");
     li.className = "hh-od-status hh-od-err";
     li.textContent = msg;
+    ul.appendChild(li);
+  }
+
+  // ---- Missing-folder flow -------------------------------------------------
+  // On the entity's root 404, show a friendly empty state with a Create
+  // button that pokes the Power Automate HTTP flow to build the folder on
+  // demand. Deeper 404s are still red errors (see navigate's catch).
+
+  function showCreateFolderPrompt(ctx) {
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
+    if (!ul || !ctx) return;
+    ul.innerHTML = "";
+    var li = document.createElement("li");
+    li.className = "hh-od-empty";
+    var who = ctx.mode === "project" ? "project" : "job";
+    var msg = document.createElement("div");
+    msg.className = "hh-od-empty-msg";
+    msg.textContent = "This " + who + "'s OneDrive folder hasn't been set up yet.";
+    var hint = document.createElement("div");
+    hint.className = "hh-od-empty-path";
+    hint.textContent = "This will create " + rootPath + " in SharePoint.";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "hh-od-btn hh-od-create-btn " + UI_BTN;
+    btn.textContent = "Create folder";
+    btn.addEventListener("click", function () { createFolderAndReload(ctx, btn, li); });
+    li.appendChild(msg); li.appendChild(hint); li.appendChild(btn);
+    ul.appendChild(li);
+  }
+
+  async function createFolderAndReload(ctx, btn, li) {
+    btn.disabled = true; btn.textContent = "Creating…";
+    var prevErr = li.querySelector(".hh-od-empty-err");
+    if (prevErr) prevErr.parentNode.removeChild(prevErr);
+    try {
+      var r = await fetch(PA_CREATE_FLOW_URL + "&key=" + encodeURIComponent(PA_CREATE_KEY), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: ctx.mode, id: ctx.id, createDate: ctx.createDate, name: ctx.name
+        })
+      });
+      if (!r.ok) {
+        var body = await r.text();
+        throw new Error("Flow " + r.status + ": " + (body || "no response body"));
+      }
+      // SharePoint→Graph indexing can lag ~1-3s. Pause before re-navigating
+      // so the first re-list has a decent chance of succeeding.
+      await new Promise(function (res) { setTimeout(res, 1000); });
+      createJustSentFor = rootPath;   // navigate's catch reads this
+      await navigate(rootPath);
+    } catch (e) {
+      console.error("[HH-OD] create folder failed", e);
+      btn.disabled = false; btn.textContent = "Retry";
+      var err = document.createElement("div");
+      err.className = "hh-od-empty-err";
+      err.textContent = e.message || String(e);
+      li.appendChild(err);
+    }
+  }
+
+  function showPropagationWait() {
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
+    if (!ul) return;
+    ul.innerHTML = "";
+    var li = document.createElement("li");
+    li.className = "hh-od-empty";
+    var msg = document.createElement("div");
+    msg.className = "hh-od-empty-msg";
+    msg.textContent = "Folder created. SharePoint is still catching up — click Refresh in a moment.";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "hh-od-btn " + UI_BTN;
+    btn.textContent = "Refresh";
+    btn.addEventListener("click", function () { navigate(rootPath); });
+    li.appendChild(msg); li.appendChild(btn);
     ul.appendChild(li);
   }
 
@@ -826,6 +936,10 @@
       ".hh-od-upload.hh-od-err-row .hh-od-name{color:#cc0000}" +
       ".hh-od-status{padding:14px;color:#666;text-align:center}" +
       ".hh-od-err{color:#cc0000}" +
+      ".hh-od-empty{padding:40px 20px;text-align:center;list-style:none}" +
+      ".hh-od-empty-msg{color:#362b36;font-size:14px;margin-bottom:6px}" +
+      ".hh-od-empty-path{color:#666;font-size:12px;margin-bottom:20px;font-family:monospace}" +
+      ".hh-od-empty-err{color:#cc0000;font-size:12px;margin-top:14px}" +
       "#hh-od-drop-banner{position:fixed;top:0;left:0;right:0;z-index:100000;background:#004276;color:#fff;padding:14px;font:600 16px/1 'Open Sans',sans-serif;text-align:center;pointer-events:none;box-shadow:3px 3px 6px 0 #bbb}" +
       "#hh-od-tray{position:fixed;bottom:0;left:0;right:0;z-index:99999;background:#fff;color:#362b36;font:13.2px/1.4 'Open Sans',sans-serif;border-top:1px solid #d8dcdf;box-shadow:0 -3px 6px 0 #bbb;max-height:40vh;overflow-y:auto}" +
       ".hh-od-tray-row{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid #d8dcdf}" +
@@ -1050,7 +1164,7 @@
           var key = ctx.mode + ":" + ctx.id;
           var panel = document.getElementById("onedrive_tab");
           if (mountedFor !== key) {
-            mountedFor = key; rootPath = null; currentPath = null; linkedJobContext = null;
+            mountedFor = key; rootPath = null; currentPath = null; linkedJobContext = null; createJustSentFor = null;
             switchToOneDriveTab();    // first visit — Files is hidden, nudge user to ours
             activate(ctx);
           } else if (panel && !panel.querySelector(".hh-od-view")) {
