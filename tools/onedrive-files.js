@@ -1,14 +1,15 @@
 /*!
  * HireHop OneDrive Module — files tool
- * Replaces the content of HireHop's Files tab (#files_tab) with a browsable
- * OneDrive/SharePoint folder rooted at /Jobs/{year}/{job_data.ID}. Lazy: nothing
- * happens until the user activates the Files tab.
+ * Injects a dedicated "OneDrive" tab into HireHop's tab bar (after the native
+ * Files tab) and renders the matching SharePoint folder for the job inside it.
+ * HireHop's native Files tab is left alone; its global drag-drop overlay is
+ * disabled so files can only be dropped onto OneDrive.
  *
- * Auth: a popup to the dev-harness page (postMessage bridge). MSAL lives entirely
- * on the harness's origin where PKCE/state/nonce all work; here we just hold the
- * returned access token in memory until it expires, then re-popup.
+ * Auth: a popup to the dev-harness page (postMessage bridge). MSAL lives on the
+ * harness origin where PKCE/state/nonce all work; here we just hold the returned
+ * access token in memory until it expires, then re-popup.
  *
- * Version: 0.6.0
+ * Version: 0.7.0
  */
 (function () {
   "use strict";
@@ -17,8 +18,9 @@
   var HARNESS_ORIGIN = "https://adamyesevents.github.io";
   var SITE_PATH = "/sites/yeseventsltd.sharepoint.com:/sites/YesEventsLtd";
   var GRAPH = "https://graph.microsoft.com/v1.0";
-  var MAX_UPLOAD = 500 * 1024 * 1024;   // 500 MB — above this, point users at OneDrive directly
-  var CHUNK = 5 * 1024 * 1024;           // 5 MB per chunk — within Graph's 60 MB guidance
+  var SP_BASE = "https://yeseventsltd.sharepoint.com/sites/YesEventsLtd/Shared%20Documents";
+  var MAX_UPLOAD = 500 * 1024 * 1024;   // 500 MB
+  var CHUNK = 5 * 1024 * 1024;           // 5 MB
 
   var accessToken = null;
   var tokenExpiresMs = 0;
@@ -29,7 +31,9 @@
   var mountedFor = null;
   var fileInput = null;
 
-  console.log("[HH-OD] files tool v0.6.0 loaded");
+  console.log("[HH-OD] files tool v0.7.0 loaded");
+
+  // ---- Auth bridge ---------------------------------------------------------
 
   function ensureAuth() {
     if (accessToken && Date.now() < tokenExpiresMs - 60000) return Promise.resolve();
@@ -37,13 +41,11 @@
       var url = HARNESS_URL + "?auth=1&origin=" + encodeURIComponent(location.origin);
       var popup = window.open(url, "hhOdAuth", "width=520,height=640");
       if (!popup) { reject(new Error("Popup blocked by browser")); return; }
-
       var done = false;
       function cleanup() {
         done = true;
         window.removeEventListener("message", onMsg);
-        clearInterval(closedCheck);
-        clearTimeout(timeout);
+        clearInterval(closedCheck); clearTimeout(timeout);
       }
       function onMsg(ev) {
         if (ev.origin !== HARNESS_ORIGIN) return;
@@ -51,8 +53,7 @@
         accessToken = ev.data.accessToken;
         tokenExpiresMs = new Date(ev.data.expiresOn).getTime();
         account = ev.data.account;
-        cleanup();
-        resolve();
+        cleanup(); resolve();
       }
       var closedCheck = setInterval(function () {
         if (popup.closed && !done) { cleanup(); reject(new Error("Sign-in cancelled")); }
@@ -66,10 +67,7 @@
     });
   }
 
-  async function getToken() {
-    await ensureAuth();
-    return accessToken;
-  }
+  async function getToken() { await ensureAuth(); return accessToken; }
 
   async function graphFetch(method, path, body, contentType) {
     var token = await getToken();
@@ -88,6 +86,8 @@
   }
   var graphGet = function (p) { return graphFetch("GET", p); };
 
+  // ---- Paths + rendering ---------------------------------------------------
+
   function computeRootPath() {
     var jd = window.job_data || {};
     var id = jd.ID;
@@ -96,24 +96,29 @@
     return "/Jobs/" + year + "/" + id;
   }
 
+  function sharepointUrlFor(path) {
+    var segs = path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+    return SP_BASE + "/" + segs;
+  }
+
   async function navigate(path) {
     currentPath = path;
-    var ul = document.querySelector("#files_tab .hh-od-list");
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return;
     ul.innerHTML = '<li class="hh-od-status">Loading…</li>';
     renderBreadcrumb(path);
+    updateSpLink(path);
     try {
       if (!siteId) siteId = (await graphGet(SITE_PATH)).id;
       var data = await graphGet("/sites/" + siteId + "/drive/root:" + path + ":/children");
       renderItems(data.value, path);
-      if (path === jobRootPath) updateFilesCount(data.value);
     } catch (e) {
       showErr(e.message || String(e));
     }
   }
 
   function renderItems(items, basePath) {
-    var ul = document.querySelector("#files_tab .hh-od-list");
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return;
     ul.innerHTML = "";
     items.sort(function (a, b) {
@@ -143,7 +148,7 @@
   }
 
   function renderBreadcrumb(path) {
-    var crumb = document.querySelector("#files_tab .hh-od-crumb");
+    var crumb = document.querySelector("#onedrive_tab .hh-od-crumb");
     if (!crumb) return;
     crumb.innerHTML = "";
     var rel = path.indexOf(jobRootPath) === 0 ? path.slice(jobRootPath.length) : "";
@@ -165,15 +170,13 @@
     });
   }
 
-  function updateFilesCount(items) {
-    // shortcut: overwrite HireHop's tab counter. Upgrade when: HireHop fights us
-    // for it on every re-render, in which case wrap in a MutationObserver.
-    var span = document.querySelector("span.files_count");
-    if (span) span.textContent = "(" + items.length + ")";
+  function updateSpLink(path) {
+    var a = document.querySelector("#onedrive_tab .hh-od-sp-link");
+    if (a) a.href = sharepointUrlFor(path);
   }
 
   function showErr(msg) {
-    var ul = document.querySelector("#files_tab .hh-od-list");
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return;
     ul.innerHTML = "";
     var li = document.createElement("li");
@@ -182,10 +185,10 @@
     ul.appendChild(li);
   }
 
-  // ---- Upload ---------------------------------------------------------------
+  // ---- Upload --------------------------------------------------------------
 
   function addProgressRow(name) {
-    var ul = document.querySelector("#files_tab .hh-od-list");
+    var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return null;
     var li = document.createElement("li");
     li.className = "hh-od-row hh-od-upload";
@@ -197,12 +200,8 @@
     ul.appendChild(li);
     return { li: li, fill: fill, name: n };
   }
-  function updateProgress(row, frac) {
-    if (row && row.fill) row.fill.style.width = Math.round(frac * 100) + "%";
-  }
-  function removeProgress(row) {
-    if (row && row.li && row.li.parentNode) row.li.parentNode.removeChild(row.li);
-  }
+  function updateProgress(row, frac) { if (row && row.fill) row.fill.style.width = Math.round(frac * 100) + "%"; }
+  function removeProgress(row) { if (row && row.li && row.li.parentNode) row.li.parentNode.removeChild(row.li); }
   function failProgress(row, msg) {
     if (!row || !row.li) return;
     row.li.className = "hh-od-row hh-od-upload hh-od-err-row";
@@ -216,16 +215,13 @@
       throw new Error("Too large (" + Math.round(file.size / 1024 / 1024) + " MB, max " + (MAX_UPLOAD / 1024 / 1024) + " MB). Use OneDrive directly.");
     }
     if (file.size === 0) throw new Error("Empty file");
-
     var session = await graphFetch(
       "POST",
       "/sites/" + siteId + "/drive/root:" + destPath + "/" + encodeURIComponent(file.name) + ":/createUploadSession",
       JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "rename" } }),
       "application/json"
     );
-    console.log("[HH-OD] got upload session", { uploadUrl: (session && session.uploadUrl || "").slice(0, 100) });
     var uploadUrl = session.uploadUrl;
-
     for (var start = 0; start < file.size; start += CHUNK) {
       var end = Math.min(start + CHUNK, file.size);
       var chunk = file.slice(start, end);
@@ -234,7 +230,6 @@
         headers: { "Content-Range": "bytes " + start + "-" + (end - 1) + "/" + file.size },
         body: chunk
       });
-      // 202 Accepted = more chunks expected; 200/201 = complete
       if (r.status !== 200 && r.status !== 201 && r.status !== 202) {
         throw new Error("Chunk failed: " + r.status + " " + (await r.text()).slice(0, 200));
       }
@@ -246,7 +241,7 @@
     console.log("[HH-OD] uploadAll", { count: files && files.length, currentPath: currentPath, jobRootPath: jobRootPath, siteId: siteId });
     if (!files || !files.length) return;
     if (!siteId) {
-      try { siteId = (await graphGet(SITE_PATH)).id; console.log("[HH-OD] resolved siteId", siteId); }
+      try { siteId = (await graphGet(SITE_PATH)).id; }
       catch (e) { console.error("[HH-OD] site resolve failed", e); showErr("Could not resolve site: " + e.message); return; }
     }
     var dest = currentPath || jobRootPath;
@@ -255,12 +250,9 @@
     var anyOk = false;
     for (var i = 0; i < list.length; i++) {
       try {
-        await uploadOne(list[i], dest, (function (row) {
-          return function (frac) { updateProgress(row, frac); };
-        })(rows[i]));
+        await uploadOne(list[i], dest, (function (row) { return function (frac) { updateProgress(row, frac); }; })(rows[i]));
         console.log("[HH-OD] upload done", list[i].name);
-        removeProgress(rows[i]);
-        anyOk = true;
+        removeProgress(rows[i]); anyOk = true;
       } catch (e) {
         console.error("[HH-OD] upload failed", list[i].name, e);
         failProgress(rows[i], e.message || String(e));
@@ -273,38 +265,94 @@
     console.log("[HH-OD] upload button clicked");
     if (!fileInput) {
       fileInput = document.createElement("input");
-      fileInput.type = "file";
-      fileInput.multiple = true;
-      fileInput.style.display = "none";
+      fileInput.type = "file"; fileInput.multiple = true; fileInput.style.display = "none";
       fileInput.addEventListener("change", function () {
-        console.log("[HH-OD] picker change", fileInput.files && fileInput.files.length);
-        var f = fileInput.files;
-        fileInput.value = "";          // allow re-picking the same file
-        uploadAll(f);
+        // Snapshot before clearing — fileInput.files is a LIVE reference that
+        // input.value = "" empties, so you must copy first or uploadAll gets 0.
+        var files = Array.prototype.slice.call(fileInput.files);
+        console.log("[HH-OD] picker change (snapshotted)", files.length);
+        fileInput.value = "";
+        uploadAll(files);
       });
       document.body.appendChild(fileInput);
     }
     fileInput.click();
   }
 
-  // ---- Mount / drag-drop / boot --------------------------------------------
+  // ---- OneDrive tab injection + HireHop drag-drop kill ---------------------
+
+  function injectOneDriveTab() {
+    if (document.getElementById("onedrive_tab")) return true;
+    var filesPanel = document.getElementById("files_tab");
+    if (!filesPanel) return false;
+    var tabsWidget = filesPanel.closest(".ui-tabs");
+    if (!tabsWidget) return false;
+    var nav = tabsWidget.querySelector(".ui-tabs-nav");
+    if (!nav) return false;
+    var filesAnchor = nav.querySelector("a[href='#files_tab']");
+    if (!filesAnchor) return false;
+    var filesLi = filesAnchor.closest("li");
+
+    var newLi = document.createElement("li");
+    newLi.className = filesLi.className;        // match jQuery UI tab li classes
+    var a = document.createElement("a");
+    a.href = "#onedrive_tab"; a.className = filesAnchor.className; a.textContent = "OneDrive";
+    newLi.appendChild(a);
+    if (filesLi.nextSibling) nav.insertBefore(newLi, filesLi.nextSibling);
+    else nav.appendChild(newLi);
+
+    var newPanel = document.createElement("div");
+    newPanel.id = "onedrive_tab";
+    newPanel.className = filesPanel.className;  // ui-tabs-panel, etc.
+    newPanel.style.display = "none";            // jQuery UI will show on activation
+    filesPanel.parentNode.insertBefore(newPanel, filesPanel.nextSibling);
+
+    if (window.jQuery) {
+      try { window.jQuery(tabsWidget).tabs("refresh"); }
+      catch (e) { console.warn("[HH-OD] jQuery UI tabs refresh failed", e); }
+    }
+    return true;
+  }
+
+  function killHireHopDragDrop() {
+    var ov = document.getElementById("hh_file_drag_overlay");
+    if (ov && ov.style.display !== "none") ov.style.display = "none";
+    var st = document.getElementById("hh_file_drag_overlay_style");
+    if (st && !st.disabled) st.disabled = true;
+    if (window.__hhOdDropBlockerInstalled) return;
+    window.__hhOdDropBlockerInstalled = true;
+    function isFileDrag(e) {
+      var t = e.dataTransfer && e.dataTransfer.types;
+      if (!t) return false;
+      for (var i = 0; i < t.length; i++) if (t[i] === "Files") return true;
+      return false;
+    }
+    function inOurTab(e) {
+      return !!(e.target && e.target.closest && e.target.closest("#onedrive_tab"));
+    }
+    ["dragenter", "dragover", "drop"].forEach(function (name) {
+      document.addEventListener(name, function (e) {
+        if (!isFileDrag(e)) return;
+        if (inOurTab(e)) return;      // let our own listeners handle it
+        e.preventDefault(); e.stopPropagation();
+      }, true);                       // capture — we see it before HireHop
+    });
+  }
 
   function mount() {
-    var panel = document.getElementById("files_tab");
+    var panel = document.getElementById("onedrive_tab");
     if (!panel || panel.querySelector(".hh-od-view")) return;
-    panel.innerHTML = "";
-
-    // Suppress HireHop's global drag overlay — it would intercept drops before
-    // our view sees them. If HireHop ever recreates it we'll switch to a poll.
-    var hhOverlay = document.getElementById("hh_file_drag_overlay");
-    if (hhOverlay) hhOverlay.style.display = "none";
 
     var wrap = document.createElement("div");
     wrap.className = "hh-od-view";
     wrap.innerHTML =
       '<div class="hh-od-toolbar">' +
         '<div class="hh-od-crumb"></div>' +
-        '<button type="button" class="hh-od-up-btn">+ Upload</button>' +
+        '<div class="hh-od-actions">' +
+          '<a class="hh-od-btn hh-od-sp-link" target="_blank" rel="noopener">Open in SharePoint</a>' +
+          '<button type="button" class="hh-od-btn hh-od-refresh-btn">Refresh</button>' +
+          '<button type="button" class="hh-od-btn hh-od-up-btn">+ Upload</button>' +
+        '</div>' +
       '</div>' +
       '<ul class="hh-od-list"><li class="hh-od-status">Signing in…</li></ul>';
 
@@ -314,13 +362,16 @@
       st.textContent =
         ".hh-od-view{padding:10px 14px;font:14px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;position:relative}" +
         ".hh-od-view.hh-od-drop{outline:2px dashed #0a7;outline-offset:-6px;background:#f0faf5}" +
-        ".hh-od-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0 10px}" +
+        ".hh-od-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0 10px;flex-wrap:wrap}" +
         ".hh-od-crumb{color:#666;flex:1;min-width:0}" +
         ".hh-od-crumb a{color:#0066cc;text-decoration:none;cursor:pointer}" +
         ".hh-od-crumb a:hover{text-decoration:underline}" +
         ".hh-od-crumb .hh-od-current{font-weight:600;color:#222}" +
-        ".hh-od-up-btn{background:#0a7;color:#fff;border:0;border-radius:4px;padding:6px 12px;font:inherit;cursor:pointer}" +
-        ".hh-od-up-btn:hover{background:#086}" +
+        ".hh-od-actions{display:flex;gap:6px;align-items:center}" +
+        ".hh-od-btn{background:#fff;color:#333;border:1px solid #ccc;border-radius:4px;padding:6px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}" +
+        ".hh-od-btn:hover{background:#f5f5f5;text-decoration:none}" +
+        ".hh-od-up-btn{background:#0a7;color:#fff;border-color:#0a7}" +
+        ".hh-od-up-btn:hover{background:#086;color:#fff}" +
         ".hh-od-list{list-style:none;margin:0;padding:0}" +
         ".hh-od-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid #eee}" +
         ".hh-od-folder{cursor:pointer}" +
@@ -340,21 +391,18 @@
 
     panel.appendChild(wrap);
     wrap.querySelector(".hh-od-up-btn").addEventListener("click", openPicker);
+    wrap.querySelector(".hh-od-refresh-btn").addEventListener("click", function () {
+      if (currentPath) navigate(currentPath);
+    });
 
-    // Drag-drop: stopPropagation keeps HireHop's listeners (if any survive our
-    // overlay hide) from double-handling the drop.
     function swallow(e) { e.preventDefault(); e.stopPropagation(); }
     wrap.addEventListener("dragenter", function (e) { swallow(e); wrap.classList.add("hh-od-drop"); });
     wrap.addEventListener("dragover",  function (e) { swallow(e); wrap.classList.add("hh-od-drop"); });
-    wrap.addEventListener("dragleave", function (e) {
-      // only remove when leaving the wrapper itself, not when crossing child boundaries
-      if (e.target === wrap) wrap.classList.remove("hh-od-drop");
-    });
+    wrap.addEventListener("dragleave", function (e) { if (e.target === wrap) wrap.classList.remove("hh-od-drop"); });
     wrap.addEventListener("drop", function (e) {
-      swallow(e);
-      wrap.classList.remove("hh-od-drop");
+      swallow(e); wrap.classList.remove("hh-od-drop");
       if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-        uploadAll(e.dataTransfer.files);
+        uploadAll(Array.prototype.slice.call(e.dataTransfer.files));
       }
     });
   }
@@ -363,29 +411,30 @@
     jobRootPath = computeRootPath();
     if (!jobRootPath) return;
     mount();
-    try {
-      await navigate(jobRootPath);
-    } catch (e) {
-      showErr(e.message || String(e));
-    }
+    try { await navigate(jobRootPath); }
+    catch (e) { showErr(e.message || String(e)); }
   }
 
-  function filesTabVisible() {
-    var panel = document.getElementById("files_tab");
+  function oneDriveTabVisible() {
+    var panel = document.getElementById("onedrive_tab");
     return !!(panel && panel.offsetParent !== null);
   }
 
   function boot() {
     try {
-      if (window.job_data && filesTabVisible()) {
-        var jd = window.job_data;
-        var key = String(jd.ID || "");
-        var panel = document.getElementById("files_tab");
-        if (mountedFor !== key) {
-          mountedFor = key; jobRootPath = null; currentPath = null;
-          activate();
-        } else if (panel && !panel.querySelector(".hh-od-view")) {
-          mountedFor = null;
+      if (window.job_data) {
+        killHireHopDragDrop();
+        injectOneDriveTab();
+        if (oneDriveTabVisible()) {
+          var jd = window.job_data;
+          var key = String(jd.ID || "");
+          var panel = document.getElementById("onedrive_tab");
+          if (mountedFor !== key) {
+            mountedFor = key; jobRootPath = null; currentPath = null;
+            activate();
+          } else if (panel && !panel.querySelector(".hh-od-view")) {
+            mountedFor = null;
+          }
         }
       }
     } catch (e) { console.warn("[HH-OD] boot error", e); }
