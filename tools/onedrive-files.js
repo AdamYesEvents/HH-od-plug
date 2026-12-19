@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 0.7.0
+ * Version: 0.8.0
  */
 (function () {
   "use strict";
@@ -31,7 +31,7 @@
   var mountedFor = null;
   var fileInput = null;
 
-  console.log("[HH-OD] files tool v0.7.0 loaded");
+  console.log("[HH-OD] files tool v0.8.0 loaded");
 
   // ---- Auth bridge ---------------------------------------------------------
 
@@ -314,7 +314,88 @@
     return true;
   }
 
+  function ensureStyles() {
+    if (document.getElementById("hh-od-style")) return;
+    var st = document.createElement("style");
+    st.id = "hh-od-style";
+    st.textContent =
+      ".hh-od-view{padding:10px 14px;font:14px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;position:relative}" +
+      ".hh-od-view.hh-od-drop{outline:2px dashed #0a7;outline-offset:-6px;background:#f0faf5}" +
+      ".hh-od-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0 10px;flex-wrap:wrap}" +
+      ".hh-od-crumb{color:#666;flex:1;min-width:0}" +
+      ".hh-od-crumb a{color:#0066cc;text-decoration:none;cursor:pointer}" +
+      ".hh-od-crumb a:hover{text-decoration:underline}" +
+      ".hh-od-crumb .hh-od-current{font-weight:600;color:#222}" +
+      ".hh-od-actions{display:flex;gap:6px;align-items:center}" +
+      ".hh-od-btn{background:#fff;color:#333;border:1px solid #ccc;border-radius:4px;padding:6px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}" +
+      ".hh-od-btn:hover{background:#f5f5f5;text-decoration:none}" +
+      ".hh-od-up-btn{background:#0a7;color:#fff;border-color:#0a7}" +
+      ".hh-od-up-btn:hover{background:#086;color:#fff}" +
+      ".hh-od-list{list-style:none;margin:0;padding:0}" +
+      ".hh-od-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid #eee}" +
+      ".hh-od-folder{cursor:pointer}" +
+      ".hh-od-folder:hover,.hh-od-file:hover{background:#f5f8ff}" +
+      ".hh-od-folder .hh-od-name{font-weight:600}" +
+      ".hh-od-folder .hh-od-name::before{content:\"\\25B8  \";color:#4a9}" +
+      ".hh-od-file .hh-od-name::before{content:\"\\2219  \";color:#888}" +
+      ".hh-od-mod{color:#888;font-size:12px;white-space:nowrap}" +
+      ".hh-od-bar{flex:0 0 140px;height:6px;background:#eee;border-radius:3px;overflow:hidden}" +
+      ".hh-od-bar-fill{display:block;height:100%;background:#0a7;width:0;transition:width .2s}" +
+      ".hh-od-upload .hh-od-name{color:#0a7}" +
+      ".hh-od-upload.hh-od-err-row .hh-od-name{color:#c00}" +
+      ".hh-od-status{padding:14px;color:#888;text-align:center}" +
+      ".hh-od-err{color:#c00}" +
+      "#hh-od-drop-banner{position:fixed;top:0;left:0;right:0;z-index:100000;background:rgba(0,170,119,.92);color:#fff;padding:14px;font:600 16px/1 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center;pointer-events:none}";
+    document.head.appendChild(st);
+  }
+
+  var bannerHideTimer = null;
+  function showDropBanner() {
+    ensureStyles();
+    var b = document.getElementById("hh-od-drop-banner");
+    if (!b) {
+      b = document.createElement("div");
+      b.id = "hh-od-drop-banner";
+      b.textContent = "Drop to upload to OneDrive";
+      document.body.appendChild(b);
+    }
+    clearTimeout(bannerHideTimer);
+    bannerHideTimer = setTimeout(hideDropBanner, 250);
+  }
+  function hideDropBanner() {
+    clearTimeout(bannerHideTimer); bannerHideTimer = null;
+    var b = document.getElementById("hh-od-drop-banner");
+    if (b && b.parentNode) b.parentNode.removeChild(b);
+  }
+
+  function switchToOneDriveTab() {
+    var panel = document.getElementById("onedrive_tab");
+    if (!panel || !window.jQuery) return;
+    var tabsWidget = panel.closest(".ui-tabs");
+    if (!tabsWidget) return;
+    var anchors = tabsWidget.querySelectorAll(".ui-tabs-nav a.ui-tabs-anchor");
+    for (var i = 0; i < anchors.length; i++) {
+      if (anchors[i].getAttribute("href") === "#onedrive_tab") {
+        try { window.jQuery(tabsWidget).tabs("option", "active", i); }
+        catch (e) { console.warn("[HH-OD] tab switch failed", e); }
+        return;
+      }
+    }
+  }
+
+  function rerouteDropToJobRoot(fileList) {
+    jobRootPath = jobRootPath || computeRootPath();
+    if (!jobRootPath) return;
+    mount();                        // ensure the view exists so progress rows render
+    switchToOneDriveTab();          // show the user where their files are going
+    currentPath = jobRootPath;      // reset drilled state so refresh-after-upload lands at root
+    renderBreadcrumb(jobRootPath);
+    updateSpLink(jobRootPath);
+    uploadAll(fileList);
+  }
+
   function killHireHopDragDrop() {
+    ensureStyles();
     var ov = document.getElementById("hh_file_drag_overlay");
     if (ov && ov.style.display !== "none") ov.style.display = "none";
     var st = document.getElementById("hh_file_drag_overlay_style");
@@ -330,13 +411,24 @@
     function inOurTab(e) {
       return !!(e.target && e.target.closest && e.target.closest("#onedrive_tab"));
     }
-    ["dragenter", "dragover", "drop"].forEach(function (name) {
+    ["dragenter", "dragover"].forEach(function (name) {
       document.addEventListener(name, function (e) {
         if (!isFileDrag(e)) return;
-        if (inOurTab(e)) return;      // let our own listeners handle it
+        if (inOurTab(e)) return;      // our own listeners handle it
         e.preventDefault(); e.stopPropagation();
-      }, true);                       // capture — we see it before HireHop
+        if (window.job_data) showDropBanner();
+      }, true);                       // capture — see it before HireHop
     });
+    document.addEventListener("drop", function (e) {
+      if (!isFileDrag(e)) return;
+      if (inOurTab(e)) return;
+      e.preventDefault(); e.stopPropagation();
+      hideDropBanner();
+      if (!window.job_data) return;   // not on a job page: just block
+      var files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) return;
+      rerouteDropToJobRoot(Array.prototype.slice.call(files));
+    }, true);
   }
 
   function mount() {
@@ -356,38 +448,7 @@
       '</div>' +
       '<ul class="hh-od-list"><li class="hh-od-status">Signing in…</li></ul>';
 
-    if (!document.getElementById("hh-od-style")) {
-      var st = document.createElement("style");
-      st.id = "hh-od-style";
-      st.textContent =
-        ".hh-od-view{padding:10px 14px;font:14px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;position:relative}" +
-        ".hh-od-view.hh-od-drop{outline:2px dashed #0a7;outline-offset:-6px;background:#f0faf5}" +
-        ".hh-od-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 0 10px;flex-wrap:wrap}" +
-        ".hh-od-crumb{color:#666;flex:1;min-width:0}" +
-        ".hh-od-crumb a{color:#0066cc;text-decoration:none;cursor:pointer}" +
-        ".hh-od-crumb a:hover{text-decoration:underline}" +
-        ".hh-od-crumb .hh-od-current{font-weight:600;color:#222}" +
-        ".hh-od-actions{display:flex;gap:6px;align-items:center}" +
-        ".hh-od-btn{background:#fff;color:#333;border:1px solid #ccc;border-radius:4px;padding:6px 12px;font:inherit;cursor:pointer;text-decoration:none;display:inline-block}" +
-        ".hh-od-btn:hover{background:#f5f5f5;text-decoration:none}" +
-        ".hh-od-up-btn{background:#0a7;color:#fff;border-color:#0a7}" +
-        ".hh-od-up-btn:hover{background:#086;color:#fff}" +
-        ".hh-od-list{list-style:none;margin:0;padding:0}" +
-        ".hh-od-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid #eee}" +
-        ".hh-od-folder{cursor:pointer}" +
-        ".hh-od-folder:hover,.hh-od-file:hover{background:#f5f8ff}" +
-        ".hh-od-folder .hh-od-name{font-weight:600}" +
-        ".hh-od-folder .hh-od-name::before{content:\"\\25B8  \";color:#4a9}" +
-        ".hh-od-file .hh-od-name::before{content:\"\\2219  \";color:#888}" +
-        ".hh-od-mod{color:#888;font-size:12px;white-space:nowrap}" +
-        ".hh-od-bar{flex:0 0 140px;height:6px;background:#eee;border-radius:3px;overflow:hidden}" +
-        ".hh-od-bar-fill{display:block;height:100%;background:#0a7;width:0;transition:width .2s}" +
-        ".hh-od-upload .hh-od-name{color:#0a7}" +
-        ".hh-od-upload.hh-od-err-row .hh-od-name{color:#c00}" +
-        ".hh-od-status{padding:14px;color:#888;text-align:center}" +
-        ".hh-od-err{color:#c00}";
-      document.head.appendChild(st);
-    }
+    ensureStyles();
 
     panel.appendChild(wrap);
     wrap.querySelector(".hh-od-up-btn").addEventListener("click", openPicker);
