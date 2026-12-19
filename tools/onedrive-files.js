@@ -9,7 +9,7 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 0.8.0
+ * Version: 0.9.0
  */
 (function () {
   "use strict";
@@ -31,7 +31,7 @@
   var mountedFor = null;
   var fileInput = null;
 
-  console.log("[HH-OD] files tool v0.8.0 loaded");
+  console.log("[HH-OD] files tool v0.9.0 loaded");
 
   // ---- Auth bridge ---------------------------------------------------------
 
@@ -237,27 +237,37 @@
     }
   }
 
-  async function uploadAll(files) {
-    console.log("[HH-OD] uploadAll", { count: files && files.length, currentPath: currentPath, jobRootPath: jobRootPath, siteId: siteId });
+  async function uploadAll(files, inTray) {
+    console.log("[HH-OD] uploadAll", { count: files && files.length, currentPath: currentPath, jobRootPath: jobRootPath, siteId: siteId, inTray: !!inTray });
     if (!files || !files.length) return;
+    var add = inTray ? addTrayRow : addProgressRow;
+    var update = inTray ? updateTrayProgress : updateProgress;
+    var remove = inTray ? removeTrayRow : removeProgress;
+    var fail = inTray ? failTrayRow : failProgress;
     if (!siteId) {
       try { siteId = (await graphGet(SITE_PATH)).id; }
-      catch (e) { console.error("[HH-OD] site resolve failed", e); showErr("Could not resolve site: " + e.message); return; }
+      catch (e) {
+        console.error("[HH-OD] site resolve failed", e);
+        if (inTray) { var r = add("—"); fail(r, "Sign-in / site-resolve failed: " + e.message); }
+        else showErr("Could not resolve site: " + e.message);
+        return;
+      }
     }
     var dest = currentPath || jobRootPath;
     var list = Array.prototype.slice.call(files);
-    var rows = list.map(function (f) { return addProgressRow(f.name); });
+    var rows = list.map(function (f) { return add(f.name); });
     var anyOk = false;
     for (var i = 0; i < list.length; i++) {
       try {
-        await uploadOne(list[i], dest, (function (row) { return function (frac) { updateProgress(row, frac); }; })(rows[i]));
+        await uploadOne(list[i], dest, (function (row) { return function (frac) { update(row, frac); }; })(rows[i]));
         console.log("[HH-OD] upload done", list[i].name);
-        removeProgress(rows[i]); anyOk = true;
+        remove(rows[i]); anyOk = true;
       } catch (e) {
         console.error("[HH-OD] upload failed", list[i].name, e);
-        failProgress(rows[i], e.message || String(e));
+        fail(rows[i], e.message || String(e));
       }
     }
+    // navigate() is a no-op if the panel isn't mounted — safe to call either way.
     if (anyOk && dest === currentPath) navigate(dest);
   }
 
@@ -345,7 +355,16 @@
       ".hh-od-upload.hh-od-err-row .hh-od-name{color:#c00}" +
       ".hh-od-status{padding:14px;color:#888;text-align:center}" +
       ".hh-od-err{color:#c00}" +
-      "#hh-od-drop-banner{position:fixed;top:0;left:0;right:0;z-index:100000;background:rgba(0,170,119,.92);color:#fff;padding:14px;font:600 16px/1 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center;pointer-events:none}";
+      "#hh-od-drop-banner{position:fixed;top:0;left:0;right:0;z-index:100000;background:rgba(0,170,119,.92);color:#fff;padding:14px;font:600 16px/1 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;text-align:center;pointer-events:none}" +
+      "#hh-od-tray{position:fixed;bottom:0;left:0;right:0;z-index:99999;background:#333;color:#fff;font:13px/1.2 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;box-shadow:0 -2px 8px rgba(0,0,0,.2);max-height:40vh;overflow-y:auto}" +
+      ".hh-od-tray-row{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid #444}" +
+      ".hh-od-tray-row:first-child{border-top:0}" +
+      ".hh-od-tray-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+      ".hh-od-tray-bar{flex:0 0 160px;height:4px;background:#555;border-radius:2px;overflow:hidden}" +
+      ".hh-od-tray-fill{display:block;height:100%;background:#0a7;width:0;transition:width .2s}" +
+      ".hh-od-tray-pct{flex:0 0 40px;text-align:right;color:#aaa;font-variant-numeric:tabular-nums}" +
+      ".hh-od-tray-err{background:#5a1b1b}" +
+      ".hh-od-tray-err .hh-od-tray-name{color:#ffb}";
     document.head.appendChild(st);
   }
 
@@ -368,30 +387,55 @@
     if (b && b.parentNode) b.parentNode.removeChild(b);
   }
 
-  function switchToOneDriveTab() {
-    var panel = document.getElementById("onedrive_tab");
-    if (!panel || !window.jQuery) return;
-    var tabsWidget = panel.closest(".ui-tabs");
-    if (!tabsWidget) return;
-    var anchors = tabsWidget.querySelectorAll(".ui-tabs-nav a.ui-tabs-anchor");
-    for (var i = 0; i < anchors.length; i++) {
-      if (anchors[i].getAttribute("href") === "#onedrive_tab") {
-        try { window.jQuery(tabsWidget).tabs("option", "active", i); }
-        catch (e) { console.warn("[HH-OD] tab switch failed", e); }
-        return;
-      }
-    }
+  // Bottom progress tray for uploads triggered from outside the OneDrive tab.
+  // Stays where the user already is — no tab switch — so a fixed-position row
+  // at the bottom is the only place they can actually see the progress.
+  function ensureTray() {
+    var tray = document.getElementById("hh-od-tray");
+    if (tray) return tray;
+    tray = document.createElement("div");
+    tray.id = "hh-od-tray";
+    document.body.appendChild(tray);
+    return tray;
+  }
+  function addTrayRow(name) {
+    ensureStyles();
+    var tray = ensureTray();
+    var row = document.createElement("div");
+    row.className = "hh-od-tray-row";
+    row._filename = name;
+    var n = document.createElement("span"); n.className = "hh-od-tray-name"; n.textContent = name;
+    var bar = document.createElement("span"); bar.className = "hh-od-tray-bar";
+    var fill = document.createElement("span"); fill.className = "hh-od-tray-fill"; bar.appendChild(fill);
+    var pct = document.createElement("span"); pct.className = "hh-od-tray-pct"; pct.textContent = "0%";
+    row.appendChild(n); row.appendChild(bar); row.appendChild(pct);
+    tray.appendChild(row);
+    return { row: row, fill: fill, pct: pct, name: n };
+  }
+  function updateTrayProgress(row, frac) {
+    if (!row) return;
+    var p = Math.round(frac * 100);
+    row.fill.style.width = p + "%";
+    row.pct.textContent = p + "%";
+  }
+  function removeTrayRow(row) {
+    if (!row || !row.row) return;
+    if (row.row.parentNode) row.row.parentNode.removeChild(row.row);
+    var tray = document.getElementById("hh-od-tray");
+    if (tray && !tray.childElementCount && tray.parentNode) tray.parentNode.removeChild(tray);
+  }
+  function failTrayRow(row, msg) {
+    if (!row || !row.row) return;
+    row.row.classList.add("hh-od-tray-err");
+    row.name.textContent = row.row._filename + " — " + msg;
+    setTimeout(function () { removeTrayRow(row); }, 5000);
   }
 
   function rerouteDropToJobRoot(fileList) {
     jobRootPath = jobRootPath || computeRootPath();
     if (!jobRootPath) return;
-    mount();                        // ensure the view exists so progress rows render
-    switchToOneDriveTab();          // show the user where their files are going
-    currentPath = jobRootPath;      // reset drilled state so refresh-after-upload lands at root
-    renderBreadcrumb(jobRootPath);
-    updateSpLink(jobRootPath);
-    uploadAll(fileList);
+    currentPath = jobRootPath;      // so refresh-after-upload targets root if the panel exists
+    uploadAll(fileList, true);      // true = render progress in the bottom tray
   }
 
   function killHireHopDragDrop() {
