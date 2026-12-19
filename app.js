@@ -7,6 +7,11 @@ async function init() {
   await msalInstance.initialize();
   await msalInstance.handleRedirectPromise();
 
+  // When this page is loaded as the MSAL popup's redirect target, MSAL has
+  // posted tokens to the opener window. Stop — our own loginPopup below would
+  // nest a popup inside a popup (block_nested_popups).
+  if (window.opener && window.opener !== window) return;
+
   try {
     const res = await msalInstance.ssoSilent(loginRequest);
     account = res.account;
