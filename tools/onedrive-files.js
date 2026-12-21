@@ -9,10 +9,10 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.8.0
- *   (feature: persist the auth token in sessionStorage so navigating
- *   between HireHop job/project pages in the same tab doesn't re-popup
- *   for auth every time. Cleared on 401 and on tab close.)
+ * Version: 1.9.0
+ *   (change: don't auto-switch to the OneDrive tab on page load/refresh.
+ *   Whatever HireHop activates by default stays active; user clicks
+ *   OneDrive themselves when they want it.)
  */
 (function () {
   "use strict";
@@ -43,7 +43,7 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.8.0 loaded");
+  console.log("[HH-OD] files tool v1.9.0 loaded");
 
   // sessionStorage key for the auth bridge's cached token. Versioned so a
   // future token-shape change invalidates old entries. sessionStorage (not
@@ -1177,28 +1177,6 @@
     }
   }
 
-  // Programmatically switch to our OneDrive tab via the jQuery UI tabs widget.
-  // Used on first mount per job/project — Files was likely active and we just
-  // hid it, so without this the user sees a blank area.
-  function switchToOneDriveTab() {
-    if (!window.jQuery) return;
-    var panel = document.getElementById("onedrive_tab");
-    if (!panel) return;
-    var widget = panel.closest(".ui-tabs");
-    if (!widget) return;
-    var nav = widget.querySelector(".ui-tabs-nav");
-    if (!nav) return;
-    var lis = [].slice.call(nav.children).filter(function (n) { return n.tagName === "LI"; });
-    var idx = -1;
-    for (var i = 0; i < lis.length; i++) {
-      var a = lis[i].querySelector("a");
-      if (a && a.getAttribute("href") === "#onedrive_tab") { idx = i; break; }
-    }
-    if (idx < 0) return;
-    try { window.jQuery(widget).tabs("option", "active", idx); }
-    catch (e) { console.warn("[HH-OD] tabs activate failed", e); }
-  }
-
   function boot() {
     try {
       var ctx = getContext();
@@ -1210,7 +1188,9 @@
           var panel = document.getElementById("onedrive_tab");
           if (mountedFor !== key) {
             mountedFor = key; rootPath = null; currentPath = null; linkedJobContext = null; createJustSentFor = null;
-            switchToOneDriveTab();    // first visit — Files is hidden, nudge user to ours
+            // Do NOT switch to OneDrive — leave HireHop's default tab (Job)
+            // active. User clicks OneDrive when they want it. We still
+            // mount() + navigate() so the panel is ready when they do.
             activate(ctx);
           } else if (panel && !panel.querySelector(".hh-od-view")) {
             mountedFor = null;        // HireHop blew the panel away; re-mount next tick
