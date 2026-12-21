@@ -9,11 +9,11 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.10.0
- *   (feature: per-company routing. Live tenant (5949) goes to YesEventsLtd;
- *   demo tenant (8109) goes to HirehopTesting. Each company has its own
- *   SharePoint site + its own Create-folder Power Automate flow URL.
- *   Unknown company → terminal friendly error, no Graph call.)
+ * Version: 1.10.1
+ *   (fix: root folder was hardcoded "/Jobs/" everywhere. Demo Flow A
+ *   creates under "/Demo-Jobs/" on HirehopTesting. Added `rootFolder`
+ *   to COMPANY_CONFIG and threaded it through path construction,
+ *   breadcrumb, SharePoint URL, and linked-job parsing.)
  */
 (function () {
   "use strict";
@@ -21,21 +21,27 @@
   var HARNESS_URL = "https://adamyesevents.github.io/HH-od-plug/";
   var HARNESS_ORIGIN = "https://adamyesevents.github.io";
   var GRAPH = "https://graph.microsoft.com/v1.0";
-  var SP_BASE = "https://yeseventsltd.sharepoint.com/sites/YesEventsLtd/Shared%20Documents";
   var MAX_UPLOAD = 500 * 1024 * 1024;   // 500 MB
   var CHUNK = 5 * 1024 * 1024;           // 5 MB
 
   // Per-HireHop-company routing. Each company's `sitePath` resolves to a
   // separate Graph site id (cached in siteIdByCompany); each has its own
-  // on-demand Create-folder Power Automate flow at `createFlowUrl`. The
-  // &key= is a casual-abuse filter, NOT real auth (loader JS is public).
+  // on-demand Create-folder Power Automate flow at `createFlowUrl`; and its
+  // own top-level `rootFolder` under which entity folders live (Jobs on
+  // live, Demo-Jobs on demo). `spBase` is the SharePoint web URL to the
+  // drive root — used for the "Open in SharePoint" button. The &key= is a
+  // casual-abuse filter, NOT real auth (loader JS is public).
   var COMPANY_CONFIG = {
     5949: { // live
       sitePath:      "/sites/yeseventsltd.sharepoint.com:/sites/YesEventsLtd",
+      spBase:        "https://yeseventsltd.sharepoint.com/sites/YesEventsLtd/Shared%20Documents",
+      rootFolder:    "Jobs",
       createFlowUrl: "https://default3f003cd9904a4304b0c160f4552277.e3.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/13/workflows/634322ef109644828084307775a284a5/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=dyTqRzY6-u2qQJX1WqqGuupaubOgaazaP6rrJ8dkHwM"
     },
     8109: { // demo
       sitePath:      "/sites/yeseventsltd.sharepoint.com:/sites/HirehopTesting",
+      spBase:        "https://yeseventsltd.sharepoint.com/sites/HirehopTesting/Shared%20Documents",
+      rootFolder:    "Demo-Jobs",
       createFlowUrl: "https://default3f003cd9904a4304b0c160f4552277.e3.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/06/workflows/dd4ac60a5ec1468480f6d8e601d39866/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=J1yUbIudjX3pFQdfWACl7b98XpR4OI6cGVxZ3jzEGgs"
     }
   };
@@ -52,7 +58,7 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.10.0 loaded");
+  console.log("[HH-OD] files tool v1.10.1 loaded");
 
   // sessionStorage key for the auth bridge's cached token. Versioned so a
   // future token-shape change invalidates old entries. sessionStorage (not
@@ -201,14 +207,19 @@
   function computeRootPath(ctx) {
     if (!ctx) ctx = getContext();
     if (!ctx) return null;
+    var cfg = COMPANY_CONFIG[ctx.companyId];
+    if (!cfg) return null;
     var year = String(ctx.createDate || "").substring(0, 4);
     if (!ctx.id || year.length !== 4) return null;
-    return "/Jobs/" + year + "/" + ctx.id;
+    return "/" + cfg.rootFolder + "/" + year + "/" + ctx.id;
   }
 
   function sharepointUrlFor(path) {
+    var ctx = getContext();
+    var cfg = ctx && COMPANY_CONFIG[ctx.companyId];
+    if (!cfg) return "#";
     var segs = path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
-    return SP_BASE + "/" + segs;
+    return cfg.spBase + "/" + segs;
   }
 
   async function navigate(path) {
@@ -361,6 +372,14 @@
     var cached = linkedJobCache[shortcut.id];
     if (cached) { enterLinkedJob(jobId, cached); return; }
 
+    var ctx = getContext();
+    var cfg = ctx && COMPANY_CONFIG[ctx.companyId];
+    // Match any configured root folder (Jobs, Demo-Jobs, ...). Fall back
+    // to the live "Jobs" literal if we somehow have no config — safer than
+    // a regex that trips on `(\w+)` and grabs the wrong path segment.
+    var rootFolder = (cfg && cfg.rootFolder) || "Jobs";
+    var rootRe = new RegExp("\\/" + rootFolder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\/(\\d{4})\\/(\\d+)", "i");
+
     // Parse the shortcut's URL= line out of its .url body. downloadUrl is
     // pre-signed, so no auth header needed on this fetch.
     try {
@@ -370,11 +389,11 @@
         var urlMatch = body.match(/URL\s*=\s*(\S+)/i);
         if (urlMatch) {
           // SharePoint shortcut URLs look like
-          //   https://{tenant}.sharepoint.com/sites/.../Shared%20Documents/Jobs/2026/9088
+          //   https://{tenant}.sharepoint.com/sites/.../Shared%20Documents/<rootFolder>/2026/9088
           var decoded = decodeURIComponent(urlMatch[1]);
-          var pathMatch = decoded.match(/\/Jobs\/(\d{4})\/(\d+)/i);
+          var pathMatch = decoded.match(rootRe);
           if (pathMatch) {
-            var path = "/Jobs/" + pathMatch[1] + "/" + pathMatch[2];
+            var path = "/" + rootFolder + "/" + pathMatch[1] + "/" + pathMatch[2];
             linkedJobCache[shortcut.id] = path;
             enterLinkedJob(jobId, path);
             return;
@@ -386,10 +405,9 @@
     }
 
     // Fallback: assume same year as the project (correct most of the time).
-    var ctx = getContext();
     var year = ctx && ctx.createDate ? String(ctx.createDate).substring(0, 4) : null;
     if (year && year.length === 4) {
-      var fbPath = "/Jobs/" + year + "/" + jobId;
+      var fbPath = "/" + rootFolder + "/" + year + "/" + jobId;
       linkedJobCache[shortcut.id] = fbPath;
       enterLinkedJob(jobId, fbPath);
     } else {
