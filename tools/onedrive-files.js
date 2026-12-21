@@ -9,10 +9,10 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.9.0
- *   (change: don't auto-switch to the OneDrive tab on page load/refresh.
- *   Whatever HireHop activates by default stays active; user clicks
- *   OneDrive themselves when they want it.)
+ * Version: 1.9.1
+ *   (change: before showing the Create-folder prompt, retry the listing
+ *   once after 1s — avoids a spurious Create prompt if SharePoint→Graph
+ *   indexing is briefly lagging behind a real folder.)
  */
 (function () {
   "use strict";
@@ -43,7 +43,7 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.9.0 loaded");
+  console.log("[HH-OD] files tool v1.9.1 loaded");
 
   // sessionStorage key for the auth bridge's cached token. Versioned so a
   // future token-shape change invalidates old entries. sessionStorage (not
@@ -52,11 +52,17 @@
   // HireHop, so this doesn't widen the attack surface meaningfully.
   var AUTH_STORAGE_KEY = "hh-od-auth-v1";
 
-  // When a POST to the Create flow has just succeeded, hold the rootPath here
-  // so the next navigate()'s 404 (SharePoint→Graph indexing lag) shows the
-  // propagation-wait state instead of looping back to the Create button.
-  // Cleared on next successful list or on entity change.
-  var createJustSentFor = null;
+  // Create-flow state (both reset on next successful list and on entity change):
+  //   createAttempted      — true after a Create POST returns 2xx. Any later
+  //                          404 is treated as propagation lag, not an
+  //                          un-created folder; we show the propagation-wait
+  //                          state and don't offer Create again.
+  //   recheckedMissingFor  — rootPath we've already retried once after a 404.
+  //                          Guarantees exactly one quiet recheck before the
+  //                          Create prompt appears — a lagging index catches
+  //                          up silently; a real missing folder still prompts.
+  var createAttempted = false;
+  var recheckedMissingFor = null;
 
   // Shortcut id → resolved /Jobs/{year}/{jobId} path. Populated on first click
   // of a linked-job row (reads the .url body and parses the folder path out).
@@ -213,20 +219,24 @@
     try {
       if (!siteId) siteId = (await graphGet(SITE_PATH)).id;
       var data = await graphGet("/sites/" + siteId + "/drive/root:" + path + ":/children");
-      createJustSentFor = null;    // folder exists now; reset the one-shot flag
+      recheckedMissingFor = null; createAttempted = false;   // folder exists; clear create-flow state
       renderItems(data.value, path);
       updateSelectionUI();
     } catch (e) {
-      // Entity root not found → friendly "Create folder" empty state.
-      // Deeper 404s (drilled sub-folders) stay as red errors.
+      // Entity root not found → maybe genuinely missing, maybe just an
+      // indexing lag. Retry once before offering Create.
       if (e.status === 404 && path === rootPath) {
-        if (createJustSentFor === rootPath) {
-          // We just POSTed Create and SharePoint→Graph indexing is still
-          // catching up. Don't re-POST — tell the user to Refresh.
-          createJustSentFor = null;
+        if (createAttempted) {
+          // User already POSTed Create this page — SharePoint is still
+          // catching up. Don't re-POST; show the "Refresh in a moment" state.
           showPropagationWait();
-        } else {
+        } else if (recheckedMissingFor === rootPath) {
+          // Already retried once, still 404 — folder really isn't there.
           showCreateFolderPrompt(getContext());
+        } else {
+          // First 404: silent recheck in 1s. "Loading…" stays up meanwhile.
+          recheckedMissingFor = rootPath;
+          setTimeout(function () { navigate(rootPath); }, 1000);
         }
       } else {
         showErr(e.message || String(e));
@@ -536,7 +546,7 @@
       // SharePoint→Graph indexing can lag ~1-3s. Pause before re-navigating
       // so the first re-list has a decent chance of succeeding.
       await new Promise(function (res) { setTimeout(res, 1000); });
-      createJustSentFor = rootPath;   // navigate's catch reads this
+      createAttempted = true;         // navigate's catch reads this on any later 404
       await navigate(rootPath);
     } catch (e) {
       console.error("[HH-OD] create folder failed", e);
@@ -1187,7 +1197,7 @@
           var key = ctx.mode + ":" + ctx.id;
           var panel = document.getElementById("onedrive_tab");
           if (mountedFor !== key) {
-            mountedFor = key; rootPath = null; currentPath = null; linkedJobContext = null; createJustSentFor = null;
+            mountedFor = key; rootPath = null; currentPath = null; linkedJobContext = null; createAttempted = false; recheckedMissingFor = null;
             // Do NOT switch to OneDrive — leave HireHop's default tab (Job)
             // active. User clicks OneDrive when they want it. We still
             // mount() + navigate() so the panel is ready when they do.
