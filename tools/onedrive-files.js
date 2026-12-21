@@ -9,10 +9,10 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.7.0
- *   (feature: missing-folder flow — Create button + Power Automate HTTP
- *   flow for /Jobs/{year}/{id} provisioning. Was "v1.5.0" in the backlog
- *   but ships as 1.7.0 since 1.6.x already published.)
+ * Version: 1.8.0
+ *   (feature: persist the auth token in sessionStorage so navigating
+ *   between HireHop job/project pages in the same tab doesn't re-popup
+ *   for auth every time. Cleared on 401 and on tab close.)
  */
 (function () {
   "use strict";
@@ -43,7 +43,14 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.7.0 loaded");
+  console.log("[HH-OD] files tool v1.8.0 loaded");
+
+  // sessionStorage key for the auth bridge's cached token. Versioned so a
+  // future token-shape change invalidates old entries. sessionStorage (not
+  // localStorage) scopes to the HireHop tab — survives page navigation,
+  // clears on tab close. Any XSS on myhirehop.com already compromises
+  // HireHop, so this doesn't widen the attack surface meaningfully.
+  var AUTH_STORAGE_KEY = "hh-od-auth-v1";
 
   // When a POST to the Create flow has just succeeded, hold the rootPath here
   // so the next navigate()'s 404 (SharePoint→Graph indexing lag) shows the
@@ -81,8 +88,44 @@
 
   // ---- Auth bridge ---------------------------------------------------------
 
+  function loadCachedAuth() {
+    try {
+      var raw = sessionStorage.getItem(AUTH_STORAGE_KEY);
+      if (!raw) return false;
+      var parsed = JSON.parse(raw);
+      var exp = parsed && parsed.expiresOn ? new Date(parsed.expiresOn).getTime() : 0;
+      if (!parsed.accessToken || !exp || Date.now() >= exp - 60000) {
+        sessionStorage.removeItem(AUTH_STORAGE_KEY);
+        return false;
+      }
+      accessToken = parsed.accessToken;
+      tokenExpiresMs = exp;
+      account = parsed.account || null;
+      return true;
+    } catch (e) {
+      try { sessionStorage.removeItem(AUTH_STORAGE_KEY); } catch (e2) {}
+      return false;
+    }
+  }
+
+  function saveCachedAuth() {
+    if (!accessToken) return;
+    try {
+      sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({
+        accessToken: accessToken,
+        expiresOn: new Date(tokenExpiresMs).toISOString(),
+        account: account
+      }));
+    } catch (e) {}
+  }
+
+  function clearCachedAuth() {
+    try { sessionStorage.removeItem(AUTH_STORAGE_KEY); } catch (e) {}
+  }
+
   function ensureAuth() {
     if (accessToken && Date.now() < tokenExpiresMs - 60000) return Promise.resolve();
+    if (loadCachedAuth()) return Promise.resolve();
     return new Promise(function (resolve, reject) {
       var url = HARNESS_URL + "?auth=1&origin=" + encodeURIComponent(location.origin);
       var popup = window.open(url, "hhOdAuth", "width=520,height=640");
@@ -99,6 +142,7 @@
         accessToken = ev.data.accessToken;
         tokenExpiresMs = new Date(ev.data.expiresOn).getTime();
         account = ev.data.account;
+        saveCachedAuth();
         cleanup(); resolve();
       }
       var closedCheck = setInterval(function () {
@@ -122,6 +166,7 @@
     var r = await fetch(GRAPH + path, { method: method, headers: headers, body: body });
     if (r.status === 401) {
       accessToken = null; tokenExpiresMs = 0;
+      clearCachedAuth();              // don't let a revoked token sit in storage
       token = await getToken();
       headers.Authorization = "Bearer " + token;
       r = await fetch(GRAPH + path, { method: method, headers: headers, body: body });
