@@ -9,33 +9,42 @@
  * harness origin where PKCE/state/nonce all work; here we just hold the returned
  * access token in memory until it expires, then re-popup.
  *
- * Version: 1.9.1
- *   (change: before showing the Create-folder prompt, retry the listing
- *   once after 1s — avoids a spurious Create prompt if SharePoint→Graph
- *   indexing is briefly lagging behind a real folder.)
+ * Version: 1.10.0
+ *   (feature: per-company routing. Live tenant (5949) goes to YesEventsLtd;
+ *   demo tenant (8109) goes to HirehopTesting. Each company has its own
+ *   SharePoint site + its own Create-folder Power Automate flow URL.
+ *   Unknown company → terminal friendly error, no Graph call.)
  */
 (function () {
   "use strict";
 
   var HARNESS_URL = "https://adamyesevents.github.io/HH-od-plug/";
   var HARNESS_ORIGIN = "https://adamyesevents.github.io";
-  var SITE_PATH = "/sites/yeseventsltd.sharepoint.com:/sites/YesEventsLtd";
   var GRAPH = "https://graph.microsoft.com/v1.0";
   var SP_BASE = "https://yeseventsltd.sharepoint.com/sites/YesEventsLtd/Shared%20Documents";
   var MAX_UPLOAD = 500 * 1024 * 1024;   // 500 MB
   var CHUNK = 5 * 1024 * 1024;           // 5 MB
 
-  // Power Automate HTTP-triggered flow for creating a missing /Jobs/{year}/{id}
-  // folder on demand. The `key` is a casual-abuse filter, NOT real auth — the
-  // loader JS is public so anyone can read it out. Real mitigation later:
-  // validate the user's Entra access token in the flow.
-  var PA_CREATE_FLOW_URL = "https://default3f003cd9904a4304b0c160f4552277.e3.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/13/workflows/634322ef109644828084307775a284a5/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=dyTqRzY6-u2qQJX1WqqGuupaubOgaazaP6rrJ8dkHwM";
+  // Per-HireHop-company routing. Each company's `sitePath` resolves to a
+  // separate Graph site id (cached in siteIdByCompany); each has its own
+  // on-demand Create-folder Power Automate flow at `createFlowUrl`. The
+  // &key= is a casual-abuse filter, NOT real auth (loader JS is public).
+  var COMPANY_CONFIG = {
+    5949: { // live
+      sitePath:      "/sites/yeseventsltd.sharepoint.com:/sites/YesEventsLtd",
+      createFlowUrl: "https://default3f003cd9904a4304b0c160f4552277.e3.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/13/workflows/634322ef109644828084307775a284a5/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=dyTqRzY6-u2qQJX1WqqGuupaubOgaazaP6rrJ8dkHwM"
+    },
+    8109: { // demo
+      sitePath:      "/sites/yeseventsltd.sharepoint.com:/sites/HirehopTesting",
+      createFlowUrl: "https://default3f003cd9904a4304b0c160f4552277.e3.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/06/workflows/dd4ac60a5ec1468480f6d8e601d39866/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=J1yUbIudjX3pFQdfWACl7b98XpR4OI6cGVxZ3jzEGgs"
+    }
+  };
   var PA_CREATE_KEY = "hh-od-7fK3qPzLm9";
 
   var accessToken = null;
   var tokenExpiresMs = 0;
   var account = null;
-  var siteId = null;
+  var siteIdByCompany = {};      // companyId → Graph site id (resolved once per company per page)
   var rootPath = null;           // /Jobs/{year}/{id} for the current entity
   var currentPath = null;
   var mountedFor = null;
@@ -43,7 +52,7 @@
   var selected = {};             // id → true, for current folder's selection
   var lastAnchorIdx = null;      // index of last plain/ctrl-clicked checkbox
 
-  console.log("[HH-OD] files tool v1.9.1 loaded");
+  console.log("[HH-OD] files tool v1.10.0 loaded");
 
   // sessionStorage key for the auth bridge's cached token. Versioned so a
   // future token-shape change invalidates old entries. sessionStorage (not
@@ -86,9 +95,9 @@
   // same drag overlay). Both map to folders at /Jobs/{year}/{id}.
   function getContext() {
     var jd = window.job_data;
-    if (jd && jd.ID) return { mode: "job",     id: jd.ID, createDate: jd.CREATE_DATE, name: jd.JOB_NAME };
+    if (jd && jd.ID) return { mode: "job",     id: jd.ID, createDate: jd.CREATE_DATE, name: jd.JOB_NAME,     companyId: jd.COMPANY_ID };
     var pd = window.proj_data;
-    if (pd && pd.ID) return { mode: "project", id: pd.ID, createDate: pd.CREATE_DATE, name: pd.PROJECT_NAME };
+    if (pd && pd.ID) return { mode: "project", id: pd.ID, createDate: pd.CREATE_DATE, name: pd.PROJECT_NAME, companyId: pd.COMPANY_ID };
     return null;
   }
 
@@ -213,11 +222,18 @@
     }
     var ul = document.querySelector("#onedrive_tab .hh-od-list");
     if (!ul) return;
+    // Terminal error up-front if this HireHop company isn't mapped to a
+    // SharePoint site — no Graph call, no auth popup.
+    var ctx = getContext();
+    if (ctx && !COMPANY_CONFIG[ctx.companyId]) {
+      showErr("OneDrive isn't configured for company " + ctx.companyId + ". Contact admin.");
+      return;
+    }
     ul.innerHTML = '<li class="hh-od-status">Loading…</li>';
     renderBreadcrumb(path);
     updateSpLink(path);
     try {
-      if (!siteId) siteId = (await graphGet(SITE_PATH)).id;
+      var siteId = await ensureSiteId();
       var data = await graphGet("/sites/" + siteId + "/drive/root:" + path + ":/children");
       recheckedMissingFor = null; createAttempted = false;   // folder exists; clear create-flow state
       renderItems(data.value, path);
@@ -532,7 +548,9 @@
     var prevErr = li.querySelector(".hh-od-empty-err");
     if (prevErr) prevErr.parentNode.removeChild(prevErr);
     try {
-      var r = await fetch(PA_CREATE_FLOW_URL + "&key=" + encodeURIComponent(PA_CREATE_KEY), {
+      var cfg = COMPANY_CONFIG[ctx.companyId];
+      if (!cfg) throw new Error("Company " + ctx.companyId + " is not configured");
+      var r = await fetch(cfg.createFlowUrl + "&key=" + encodeURIComponent(PA_CREATE_KEY), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -601,6 +619,7 @@
   }
 
   async function uploadOne(file, destPath, onProgress) {
+    var siteId = await ensureSiteId();
     console.log("[HH-OD] upload start", { name: file.name, size: file.size, dest: destPath, siteId: siteId });
     if (file.size > MAX_UPLOAD) {
       throw new Error("Too large (" + Math.round(file.size / 1024 / 1024) + " MB, max " + (MAX_UPLOAD / 1024 / 1024) + " MB). Use OneDrive directly.");
@@ -629,20 +648,18 @@
   }
 
   async function uploadAll(files, inTray) {
-    console.log("[HH-OD] uploadAll", { count: files && files.length, currentPath: currentPath, rootPath: rootPath, siteId: siteId, inTray: !!inTray });
+    console.log("[HH-OD] uploadAll", { count: files && files.length, currentPath: currentPath, rootPath: rootPath, inTray: !!inTray });
     if (!files || !files.length) return;
     var add = inTray ? addTrayRow : addProgressRow;
     var update = inTray ? updateTrayProgress : updateProgress;
     var remove = inTray ? removeTrayRow : removeProgress;
     var fail = inTray ? failTrayRow : failProgress;
-    if (!siteId) {
-      try { siteId = (await graphGet(SITE_PATH)).id; }
-      catch (e) {
-        console.error("[HH-OD] site resolve failed", e);
-        if (inTray) { var r = add("—"); fail(r, "Sign-in / site-resolve failed: " + e.message); }
-        else showErr("Could not resolve site: " + e.message);
-        return;
-      }
+    try { await ensureSiteId(); }
+    catch (e) {
+      console.error("[HH-OD] site resolve failed", e);
+      if (inTray) { var r = add("—"); fail(r, "Sign-in / site-resolve failed: " + e.message); }
+      else showErr("Could not resolve site: " + e.message);
+      return;
     }
     var dest = currentPath || rootPath;
     var list = Array.prototype.slice.call(files);
@@ -682,10 +699,9 @@
     var items = selectedItems();
     if (!items.length) return;
     if (!confirmDelete(items)) return;
-    if (!siteId) {
-      try { siteId = (await graphGet(SITE_PATH)).id; }
-      catch (e) { alert("Sign-in / site-resolve failed: " + e.message); return; }
-    }
+    var siteId;
+    try { siteId = await ensureSiteId(); }
+    catch (e) { alert("Sign-in / site-resolve failed: " + e.message); return; }
     var errors = [];
     for (var i = 0; i < items.length; i++) {
       try { await graphFetch("DELETE", "/sites/" + siteId + "/drive/items/" + items[i].id); }
@@ -732,10 +748,9 @@
     if (newName === oldName) return;
     var err = validateName(newName);
     if (err) { alert(err); return; }
-    if (!siteId) {
-      try { siteId = (await graphGet(SITE_PATH)).id; }
-      catch (e) { alert("Sign-in / site-resolve failed: " + e.message); return; }
-    }
+    var siteId;
+    try { siteId = await ensureSiteId(); }
+    catch (e) { alert("Sign-in / site-resolve failed: " + e.message); return; }
     try {
       await graphFetch("PATCH", "/sites/" + siteId + "/drive/items/" + item.id,
         JSON.stringify({ name: newName }), "application/json");
@@ -758,20 +773,29 @@
   var IMAGE_EXTS   = { ".jpg":1, ".jpeg":1, ".png":1, ".gif":1, ".webp":1, ".svg":1, ".bmp":1 };
   var OFFICE_EXTS  = { ".docx":1, ".xlsx":1, ".pptx":1, ".doc":1, ".xls":1, ".ppt":1, ".one":1 };
 
+  // Resolve + cache the Graph site id for the current HireHop context's company.
+  // Throws if the context's companyId isn't in COMPANY_CONFIG; callers should
+  // have gated on that themselves (navigate does so up-front) before coming
+  // here, but we throw rather than silently route to the wrong site.
   async function ensureSiteId() {
-    if (siteId) return siteId;
-    siteId = (await graphGet(SITE_PATH)).id;
-    return siteId;
+    var ctx = getContext();
+    if (!ctx) throw new Error("No HireHop context");
+    var cfg = COMPANY_CONFIG[ctx.companyId];
+    if (!cfg) throw new Error("Company " + ctx.companyId + " is not configured");
+    if (siteIdByCompany[ctx.companyId]) return siteIdByCompany[ctx.companyId];
+    var r = await graphGet(cfg.sitePath);
+    siteIdByCompany[ctx.companyId] = r.id;
+    return r.id;
   }
   async function getPreviewUrl(item) {
-    await ensureSiteId();
+    var siteId = await ensureSiteId();
     var res = await graphFetch("POST", "/sites/" + siteId + "/drive/items/" + item.id + "/preview",
       "{}", "application/json");
     if (!res || !res.getUrl) throw new Error("No preview URL returned");
     return res.getUrl;
   }
   async function getThumbnailUrl(item) {
-    await ensureSiteId();
+    var siteId = await ensureSiteId();
     var res = await graphGet("/sites/" + siteId + "/drive/items/" + item.id + "/thumbnails/0/large");
     if (!res || !res.url) throw new Error("No thumbnail URL returned");
     return res.url;
